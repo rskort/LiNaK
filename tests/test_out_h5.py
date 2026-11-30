@@ -8,8 +8,6 @@ from ase.io import write
 
 from linak.cli import main
 from linak.cube_io import read_cube_sources
-from linak.gui.actions import ActionContext, ActionRegistry
-from linak.gui.detection import detect_project_item
 from linak.out_h5 import (
     export_out_h5_component,
     inspect_out_h5,
@@ -158,62 +156,3 @@ def test_compute_potential_accepts_out_h5_input(tmp_path):
 
     assert rc == 0
     assert output.exists()
-
-
-def test_gui_detection_and_actions_treat_out_h5_as_primary_input(tmp_path):
-    sim = tmp_path / "run"
-    sim.mkdir()
-    _write_xyz(sim / "traj.xyz")
-    container = pack_simulation_directory(sim, tmp_path / "run.out.h5").output_path
-
-    item = detect_project_item(container, origin="generated")
-    action_ids = {action.action_id for action in ActionRegistry().available_for(item)}
-
-    assert item.item_type == "out_hdf5"
-    assert item.metadata["frame_count"] == 2
-    assert {"density", "rdf", "export_out_trajectory"} <= action_ids
-
-
-def test_gui_pack_action_accepts_simulation_directory(tmp_path):
-    sim = tmp_path / "run"
-    sim.mkdir()
-    _write_xyz(sim / "traj.xyz")
-
-    item = detect_project_item(sim, origin="external")
-    action_ids = {action.action_id for action in ActionRegistry().available_for(item)}
-
-    assert item.item_type == "simulation_directory"
-    assert "pack_out_h5" in action_ids
-
-
-def test_gui_pack_action_reports_structured_progress(tmp_path):
-    sim = tmp_path / "run"
-    project = tmp_path / "workspace"
-    sim.mkdir()
-    project.mkdir()
-    _write_xyz(sim / "traj.xyz")
-    item = detect_project_item(sim, origin="external")
-    action = ActionRegistry().by_id("pack_out_h5")
-    progress_events: list[tuple[str, int | None, int | None]] = []
-
-    assert action.backend is not None
-    result = action.backend(
-        ActionContext(
-            project_dir=project,
-            item=item,
-            settings={
-                "output_name": "run.out.h5",
-                "overwrite": False,
-                "include": "",
-                "exclude": "",
-                "drop": "",
-            },
-            log=lambda _level, _message: None,
-            progress=lambda label, current, total: progress_events.append((label, current, total)),
-        )
-    )
-
-    assert result.output_paths == (project / "run.out.h5",)
-    assert progress_events[0] == ("Discovering files", 0, 6)
-    assert progress_events[-1] == ("Finished", 1, 1)
-    assert ("Finished", 6, 6) in progress_events

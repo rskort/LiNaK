@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from ..parallel import bounded_map, current_execution, stage_workers, timed_stage
+from ..parallel import bounded_map, current_execution, stage_workers
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import json
@@ -43,8 +43,13 @@ from ..storage.policies import STORAGE_PRECISION_POLICY, normalize_compression_p
 from ..progress import ProgressBar
 from ..runtime_resources import MIB
 from .potential_reference import (
-    PotentialConfig, build_reference_plan, evaluate_reference, reference_geometry,
-    sensitivity_windows, validate_config, serialize_config,
+    PotentialConfig,
+    build_reference_plan,
+    evaluate_reference,
+    reference_geometry,
+    sensitivity_windows,
+    validate_config,
+    serialize_config,
 )
 
 if TYPE_CHECKING:
@@ -59,7 +64,10 @@ HARTREE_TO_EV = 27.211386245988
 
 FERMI_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
-        re.compile(r"Fermi\s+energy\s*\[(?:a\.u\.|hartree)\]\s*:\s*([+-]?\d+(?:\.\d+)?(?:[Ee][+-]?\d+)?)", re.I),
+        re.compile(
+            r"Fermi\s+energy\s*\[(?:a\.u\.|hartree)\]\s*:\s*([+-]?\d+(?:\.\d+)?(?:[Ee][+-]?\d+)?)",
+            re.I,
+        ),
         "au",
     ),
     (
@@ -79,19 +87,54 @@ FERMI_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 ]
 
 _NUMERIC_COLUMNS = {
-    "efermi_ev", "water_bulk_potential_ev", "electrode_cshe_ev", "requested_padding_ang",
-    "window_min_A", "window_max_A", "window_width_A", "window_mean_ev", "window_std_ev",
-    "window_range_ev", "window_gradient_ev_A", "water_density_A3", "cshe_offset_ev", "time_fs",
+    "efermi_ev",
+    "water_bulk_potential_ev",
+    "electrode_cshe_ev",
+    "requested_padding_ang",
+    "window_min_A",
+    "window_max_A",
+    "window_width_A",
+    "window_mean_ev",
+    "window_std_ev",
+    "window_range_ev",
+    "window_gradient_ev_A",
+    "water_density_A3",
+    "cshe_offset_ev",
+    "time_fs",
 }
 _INTEGER_COLUMNS = {"id", "reference_valid", "window_grid_points"}
 POTENTIAL_COLUMNS = [
-    "id", "source", "source_dir", "output_out", "efermi_ev", "water_bulk_potential_ev",
-    "electrode_cshe_ev", "requested_padding_ang", "window_min_A", "window_max_A",
-    "window_width_A", "window_grid_points", "window_mean_ev", "window_std_ev", "window_range_ev",
-    "window_gradient_ev_A", "water_density_A3", "surface_layout_requested", "surface_layout_resolved",
-    "reference_valid", "reference_rejection_reason", "reference_plan_json", "reference_diagnostics_json",
-    "sensitivity_json", "config_json", "fermi_provenance", "gauge_assumption", "cshe_offset_ev",
-    "time_fs", "status", "error",
+    "id",
+    "source",
+    "source_dir",
+    "output_out",
+    "efermi_ev",
+    "water_bulk_potential_ev",
+    "electrode_cshe_ev",
+    "requested_padding_ang",
+    "window_min_A",
+    "window_max_A",
+    "window_width_A",
+    "window_grid_points",
+    "window_mean_ev",
+    "window_std_ev",
+    "window_range_ev",
+    "window_gradient_ev_A",
+    "water_density_A3",
+    "surface_layout_requested",
+    "surface_layout_resolved",
+    "reference_valid",
+    "reference_rejection_reason",
+    "reference_plan_json",
+    "reference_diagnostics_json",
+    "sensitivity_json",
+    "config_json",
+    "fermi_provenance",
+    "gauge_assumption",
+    "cshe_offset_ev",
+    "time_fs",
+    "status",
+    "error",
 ]
 _COMBINED_POTENTIAL_SOURCES_GROUP = "combined_sources"
 _POTENTIAL_PLOT_SERIES_SPECS = (
@@ -159,7 +202,11 @@ class PotentialRecord:
         return {name: getattr(self, name) for name in POTENTIAL_COLUMNS}
 
     def is_complete(self) -> bool:
-        return self.reference_valid and self.efermi_ev is not None and self.electrode_cshe_ev is not None
+        return (
+            self.reference_valid
+            and self.efermi_ev is not None
+            and self.electrode_cshe_ev is not None
+        )
 
 
 @dataclass(frozen=True)
@@ -307,9 +354,19 @@ class PotentialHdf5Appender:
                     "electrode_potential_definition": "V_water - E_F - cshe_offset_ev",
                     "units_map": {
                         **{name: "eV" for name in _NUMERIC_COLUMNS if name.endswith("_ev")},
-                        **{name: "Angstrom" for name in ("requested_padding_ang", "window_min_A", "window_max_A", "window_width_A")},
-                        "window_gradient_ev_A": "eV/Angstrom", "water_density_A3": "molecules/Angstrom^3",
-                        "window_grid_points": "count", "time_fs": "fs",
+                        **{
+                            name: "Angstrom"
+                            for name in (
+                                "requested_padding_ang",
+                                "window_min_A",
+                                "window_max_A",
+                                "window_width_A",
+                            )
+                        },
+                        "window_gradient_ev_A": "eV/Angstrom",
+                        "water_density_A3": "molecules/Angstrom^3",
+                        "window_grid_points": "count",
+                        "time_fs": "fs",
                     },
                     "compression_profile": self.compression_profile,
                     "storage_precision_policy": STORAGE_PRECISION_POLICY,
@@ -342,7 +399,6 @@ class PotentialHdf5Appender:
         if self.sync_on_write:
             self._try_fsync_hdf5(self._handle)
 
-    @timed_stage("writing")
     def append_record(self, record: PotentialRecord) -> None:
         if self._handle is None or not self._datasets:
             raise RuntimeError("HDF5 appender is not open.")
@@ -354,11 +410,15 @@ class PotentialHdf5Appender:
         if record.reference_plan_json:
             previous = self._handle.attrs.get("reference_plan_json")
             if previous is not None and str(previous) != record.reference_plan_json:
-                raise ValueError("Cannot append snapshots selected with a different reference plan. Use --overwrite.")
+                raise ValueError(
+                    "Cannot append snapshots selected with a different reference plan. Use --overwrite."
+                )
         if record.config_json:
             previous_config = self._handle.attrs.get("reference_config_json")
             if previous_config is not None and str(previous_config) != record.config_json:
-                raise ValueError("Cannot append snapshots with different validation or referencing settings. Use a separate output.")
+                raise ValueError(
+                    "Cannot append snapshots with different validation or referencing settings. Use a separate output."
+                )
         row = record.as_row_dict()
         next_index = int(self._datasets["id"].shape[0])
         for field in POTENTIAL_COLUMNS:
@@ -383,7 +443,6 @@ class PotentialHdf5Appender:
         for record in records:
             self.append_record(record)
 
-    @timed_stage("writing")
     def close(self) -> None:
         if self._handle is not None:
             if self.sync_on_write:
@@ -519,7 +578,9 @@ def _cube_header_from_dataset(dataset: CubeDataset) -> CubeHeader:
     if grid_counts.shape != (3,):
         raise ValueError("Cube dataset has invalid grid_counts_signed shape.")
     if np.any(grid_counts == 0) or not (np.all(grid_counts > 0) or np.all(grid_counts < 0)):
-        raise ValueError("Cube grid counts must have a consistent nonzero coordinate-unit convention.")
+        raise ValueError(
+            "Cube grid counts must have a consistent nonzero coordinate-unit convention."
+        )
     # Negative cube grid counts denote Angstrom coordinates. Scalar values
     # still carry CP2K Hartree units; do not rescale the potential here.
     coordinate_factor = 1 / BOHR_TO_ANG if np.all(grid_counts < 0) else 1.0
@@ -547,11 +608,15 @@ def cube_xyavg_vs_dataset(dataset: CubeDataset) -> tuple[np.ndarray, np.ndarray,
     values = np.asarray(dataset.values, dtype=float)
     if values.shape != (header.nx, header.ny, header.nz):
         raise ValueError("Cube field shape does not match its grid counts.")
-    if (not np.allclose(header.vx_bohr[2], 0, atol=1e-10)
-            or not np.allclose(header.vy_bohr[2], 0, atol=1e-10)
-            or not np.allclose(header.vz_bohr[:2], 0, atol=1e-10)
-            or header.vz_bohr[2] <= 0):
-        raise ValueError("Hartree profile requires an XY grid with a decoupled positive Cartesian Z axis.")
+    if (
+        not np.allclose(header.vx_bohr[2], 0, atol=1e-10)
+        or not np.allclose(header.vy_bohr[2], 0, atol=1e-10)
+        or not np.allclose(header.vz_bohr[:2], 0, atol=1e-10)
+        or header.vz_bohr[2] <= 0
+    ):
+        raise ValueError(
+            "Hartree profile requires an XY grid with a decoupled positive Cartesian Z axis."
+        )
     z = (header.origin_bohr[2] + np.arange(header.nz) * header.vz_bohr[2]) * BOHR_TO_ANG
     return z, values.mean(axis=(0, 1)), header
 
@@ -614,7 +679,11 @@ class _PreparedPotential:
 
 
 def _prepare_potential(source, config: PotentialConfig) -> _PreparedPotential:
-    dataset = source if isinstance(source, CubeDataset) else timed_stage("loading")(read_cube_sources)(validate_hartree_cube_source(source))[0]
+    dataset = (
+        source
+        if isinstance(source, CubeDataset)
+        else read_cube_sources(validate_hartree_cube_source(source))[0]
+    )
     path = _resolve_cube_dataset_provenance(dataset)
     key = str(path)
     if dataset.source_profile_index:
@@ -631,11 +700,23 @@ def _prepare_potential(source, config: PotentialConfig) -> _PreparedPotential:
         geometry = reference_geometry(atoms, config)
     except (ValueError, RuntimeError) as exc:
         reason = str(exc)
-    return _PreparedPotential(key, path, z, values * HARTREE_TO_EV, geometry, reason, {
-        "input_coordinate_unit": "Angstrom" if np.all(dataset.grid_counts_signed < 0) else "Bohr",
-        "input_scalar_unit": "Hartree", "cube_grid_order": "X outermost; Z innermost",
-        "cube_shape": list(dataset.values.shape), "stored_profile_unit": "eV",
-    })
+    return _PreparedPotential(
+        key,
+        path,
+        z,
+        values * HARTREE_TO_EV,
+        geometry,
+        reason,
+        {
+            "input_coordinate_unit": "Angstrom"
+            if np.all(dataset.grid_counts_signed < 0)
+            else "Bohr",
+            "input_scalar_unit": "Hartree",
+            "cube_grid_order": "X outermost; Z innermost",
+            "cube_shape": list(dataset.values.shape),
+            "stored_profile_unit": "eV",
+        },
+    )
 
 
 def _snapshot_fermi(item: _PreparedPotential, config: PotentialConfig, shared_output: bool):
@@ -643,7 +724,11 @@ def _snapshot_fermi(item: _PreparedPotential, config: PotentialConfig, shared_ou
         value = config.fermi_map.get(item.source)
         if value is None or not np.isfinite(value):
             return None, None, "Missing finite source-specific Fermi energy in --fermi-map."
-        return float(value), None, "explicit source-specific Fermi map (user asserts matching CP2K gauge)"
+        return (
+            float(value),
+            None,
+            "explicit source-specific Fermi map (user asserts matching CP2K gauge)",
+        )
     try:
         output = find_cp2k_output_file(item.path.parent)
     except ValueError as exc:
@@ -651,14 +736,26 @@ def _snapshot_fermi(item: _PreparedPotential, config: PotentialConfig, shared_ou
     if output is None:
         return None, None, "No matching CP2K output found."
     if shared_output:
-        return None, output, "Multiple snapshots share one output; provide --fermi-map instead of reusing its last Fermi energy."
+        return (
+            None,
+            output,
+            "Multiple snapshots share one output; provide --fermi-map instead of reusing its last Fermi energy.",
+        )
     text = output.read_text(encoding="utf-8", errors="replace")
     steps = re.findall(r"MD\|\s*Step number\s+(\d+)", text)
     if len(set(steps)) > 1:
-        return None, output, "Multi-step CP2K output has ambiguous snapshot association; provide --fermi-map."
+        return (
+            None,
+            output,
+            "Multi-step CP2K output has ambiguous snapshot association; provide --fermi-map.",
+        )
     convergence = re.findall(r"SCF run[^\n]*", text, re.I)
     if convergence and re.search(r"NOT\s+converged", convergence[-1], re.I):
-        return None, output, "The final CP2K SCF run did not converge; its Fermi energy is not a valid reference."
+        return (
+            None,
+            output,
+            "The final CP2K SCF run did not converge; its Fermi energy is not a valid reference.",
+        )
     value = parse_fermi_ev(output)
     note = "last Fermi entry in source-specific CP2K output; " + (
         "SCF convergence declared" if convergence else "SCF convergence marker not available"
@@ -668,7 +765,11 @@ def _snapshot_fermi(item: _PreparedPotential, config: PotentialConfig, shared_ou
 
 def _record_from_prepared(item, config, plan, *, shared_output=False, index=0):
     efermi, output, fermi_note = _snapshot_fermi(item, config, shared_output)
-    diagnostics = {"valid": False, "reasons": [item.geometry_error], "grid_points": 0}
+    diagnostics: dict[str, Any] = {
+        "valid": False,
+        "reasons": [item.geometry_error],
+        "grid_points": 0,
+    }
     selected = np.zeros(len(item.z), dtype=bool)
     sensitivity = {}
     profile = {"z_A": item.z, "hartree_ev": item.values, "selected": selected.astype(np.int8)}
@@ -677,41 +778,73 @@ def _record_from_prepared(item, config, plan, *, shared_output=False, index=0):
         selected = weights > 1e-14
         sensitivity = sensitivity_windows(item.z, item.values, item.geometry, plan, config)
         g = item.geometry
-        profile.update(solvent_s_A=g.coordinate(item.z), gap_A=np.asarray([g.length]),
-                       water_s_A=g.water_s, area_A2=np.asarray([g.area]), selected=selected.astype(np.int8),
-                       averaging_weights=weights)
-        diagnostics.update(slab_bottom_z_A=g.slab_bottom, slab_top_z_A=g.slab_top,
-                           solvent_start_z_A=g.start, solvent_gap_A=g.length,
-                           cell_origin_z_A=g.origin, cell_period_A=g.period)
+        profile.update(
+            solvent_s_A=g.coordinate(item.z),
+            gap_A=np.asarray([g.length]),
+            water_s_A=g.water_s,
+            area_A2=np.asarray([g.area]),
+            selected=selected.astype(np.int8),
+            averaging_weights=weights,
+        )
+        diagnostics.update(
+            slab_bottom_z_A=g.slab_bottom,
+            slab_top_z_A=g.slab_top,
+            solvent_start_z_A=g.start,
+            solvent_gap_A=g.length,
+            cell_origin_z_A=g.origin,
+            cell_period_A=g.period,
+        )
     diagnostics.update(item.input_metadata)
     valid = bool(diagnostics["valid"])
     water = diagnostics.get("mean_ev") if valid else None
-    cshe = water - efermi - config.cshe_offset_ev if water is not None and efermi is not None else None
+    cshe = (
+        water - efermi - config.cshe_offset_ev if water is not None and efermi is not None else None
+    )
     reasons = [str(reason) for reason in diagnostics["reasons"] if reason]
     status = "ok" if cshe is not None else "incomplete" if valid else "invalid"
     if status != "ok":
-        LOGGER.warning("Potential reference %s for '%s': %s", status, _compact_path(item.source),
-                       "; ".join(reasons) if reasons else fermi_note)
+        LOGGER.warning(
+            "Potential reference %s for '%s': %s",
+            status,
+            _compact_path(item.source),
+            "; ".join(reasons) if reasons else fermi_note,
+        )
     return PotentialRecord(
-        id=None, source=item.source, source_dir=_display_source_dir(item.path),
+        id=None,
+        source=item.source,
+        source_dir=_display_source_dir(item.path),
         output_out=None if output is None else _display_output_out(item.path.parent, output),
-        efermi_ev=efermi, water_bulk_potential_ev=water, electrode_cshe_ev=cshe,
-        status=status, error=None if cshe is not None else "; ".join([*reasons, *([] if efermi is not None else [fermi_note])]),
+        efermi_ev=efermi,
+        water_bulk_potential_ev=water,
+        electrode_cshe_ev=cshe,
+        status=status,
+        error=None
+        if cshe is not None
+        else "; ".join([*reasons, *([] if efermi is not None else [fermi_note])]),
         requested_padding_ang=config.water_padding_ang,
-        window_min_A=diagnostics.get("min_A"), window_max_A=diagnostics.get("max_A"),
-        window_width_A=diagnostics.get("width_A"), window_grid_points=diagnostics["grid_points"],
-        window_mean_ev=diagnostics.get("mean_ev"), window_std_ev=diagnostics.get("std_ev"),
-        window_range_ev=diagnostics.get("range_ev"), window_gradient_ev_A=diagnostics.get("gradient_ev_A"),
+        window_min_A=diagnostics.get("min_A"),
+        window_max_A=diagnostics.get("max_A"),
+        window_width_A=diagnostics.get("width_A"),
+        window_grid_points=diagnostics["grid_points"],
+        window_mean_ev=diagnostics.get("mean_ev"),
+        window_std_ev=diagnostics.get("std_ev"),
+        window_range_ev=diagnostics.get("range_ev"),
+        window_gradient_ev_A=diagnostics.get("gradient_ev_A"),
         water_density_A3=diagnostics.get("water_density_A3"),
         surface_layout_requested=config.surface_layout,
         surface_layout_resolved=None if item.geometry is None else item.geometry.layout,
-        reference_valid=valid, reference_rejection_reason="; ".join(reasons) or None,
+        reference_valid=valid,
+        reference_rejection_reason="; ".join(reasons) or None,
         reference_plan_json=json.dumps(plan, sort_keys=True),
         reference_diagnostics_json=json.dumps(diagnostics, sort_keys=True),
-        sensitivity_json=json.dumps(sensitivity, sort_keys=True), config_json=serialize_config(config),
-        fermi_provenance=fermi_note, cshe_offset_ev=config.cshe_offset_ev,
+        sensitivity_json=json.dumps(sensitivity, sort_keys=True),
+        config_json=serialize_config(config),
+        fermi_provenance=fermi_note,
+        cshe_offset_ev=config.cshe_offset_ev,
         gauge_assumption="CP2K electron-energy convention; V_HARTREE and E_F must be from the same SCF gauge. No per-frame recentering applied.",
-        time_fs=None if config.snapshot_interval_fs is None else index * config.snapshot_interval_fs,
+        time_fs=None
+        if config.snapshot_interval_fs is None
+        else index * config.snapshot_interval_fs,
         profile=profile,
     )
 
@@ -723,7 +856,9 @@ def compute_potential_record(source, *, config: PotentialConfig) -> PotentialRec
     return _record_from_prepared(item, config, plan)
 
 
-def error_record_for_source(source: str | Path, error: str, config: PotentialConfig | None = None) -> PotentialRecord:
+def error_record_for_source(
+    source: str | Path, error: str, config: PotentialConfig | None = None
+) -> PotentialRecord:
     """Create a failure record suitable for HDF5 persistence."""
     source_path = Path(source).expanduser()
     try:
@@ -783,16 +918,22 @@ def _resolve_worker_count(
 
     if threads is not None and threads < 1:
         raise ValueError("Potential threads must be >= 1.")
-    return stage_workers('potential.files', n_sources,
-        bytes_per_task=max(MIB, estimated_bytes_per_worker // 4), memory_budget_mib=memory_budget_mib,
-        requested_threads=threads, use_requested=threads is not None or current_execution() is None,
+    return stage_workers(
+        "potential.files",
+        n_sources,
+        bytes_per_task=max(MIB, estimated_bytes_per_worker // 4),
+        memory_budget_mib=memory_budget_mib,
+        requested_threads=threads,
+        use_requested=threads is not None or current_execution() is None,
     )
 
 
-@timed_stage("calculation")
 def compute_potential_records(
-    sources: list[str | Path | CubeDataset], *, config: PotentialConfig,
-    threads: int | None = None, memory_budget_mib: float | None = None,
+    sources: list[str | Path | CubeDataset],
+    *,
+    config: PotentialConfig,
+    threads: int | None = None,
+    memory_budget_mib: float | None = None,
     on_record: PotentialRecordCallback | None = None,
     on_failure: PotentialFailureCallback | None = None,
     start_index: int = 0,
@@ -804,36 +945,61 @@ def compute_potential_records(
         raise ValueError("At least one source is required.")
     if not isinstance(start_index, int) or start_index < 0:
         raise ValueError("start_index must be a nonnegative snapshot index.")
-    workers = _resolve_worker_count(threads, len(sources), memory_budget_mib=memory_budget_mib,
-        estimated_bytes_per_worker=max(_estimate_cube_worker_bytes(source) for source in sources))
+    workers = _resolve_worker_count(
+        threads,
+        len(sources),
+        memory_budget_mib=memory_budget_mib,
+        estimated_bytes_per_worker=max(_estimate_cube_worker_bytes(source) for source in sources),
+    )
     prepared = {}
     failures = {}
+
     def prepare(index, source):
         try:
             return index, _prepare_potential(source, config), None
         except Exception as exc:
-            name = str(_resolve_cube_dataset_provenance(source)) if isinstance(source, CubeDataset) else str(source)
+            name = (
+                str(_resolve_cube_dataset_provenance(source))
+                if isinstance(source, CubeDataset)
+                else str(source)
+            )
             return index, None, PotentialComputationFailure(name, str(exc))
-    with ProgressBar(desc="Planning potential references", total=len(sources), unit="file") as progress:
+
+    with ProgressBar(
+        desc="Planning potential references", total=len(sources), unit="file"
+    ) as progress:
         for index, item, failure in bounded_map(
-            lambda pair: prepare(*pair), enumerate(sources), workers=workers, stage='potential.files',
+            lambda pair: prepare(*pair),
+            enumerate(sources),
+            workers=workers,
+            stage="potential.files",
         ):
             if item is not None:
                 prepared[index] = item
             if failure is not None:
                 failures[index] = failure
             progress.update()
-    plan = build_reference_plan([item.geometry for item in prepared.values() if item.geometry is not None], config)
+    plan = build_reference_plan(
+        [item.geometry for item in prepared.values() if item.geometry is not None], config
+    )
     from collections import Counter
+
     directories = Counter(str(item.path.parent) for item in prepared.values())
-    directories.update(str(Path(source.split("::profile:")[0]).parent) for source in previous_sources)
+    directories.update(
+        str(Path(source.split("::profile:")[0]).parent) for source in previous_sources
+    )
     records = []
     with ProgressBar(desc="Computing potentials", total=len(sources), unit="file") as progress:
         for index in range(len(sources)):
             if index in prepared:
                 item = prepared.pop(index)
-                record = _record_from_prepared(item, config, plan,
-                    shared_output=directories[str(item.path.parent)] > 1, index=start_index + index)
+                record = _record_from_prepared(
+                    item,
+                    config,
+                    plan,
+                    shared_output=directories[str(item.path.parent)] > 1,
+                    index=start_index + index,
+                )
                 records.append(record)
                 if on_record is not None:
                     on_record(record)
@@ -881,9 +1047,7 @@ def _validate_potential_table(handle: h5py.File, *, path: Path) -> None:
     if not isinstance(records, h5py.Group):
         raise ValueError(f"Potential HDF5 '{path}' is missing '/records'. Recompute this analysis.")
     missing = [
-        column
-        for column in POTENTIAL_COLUMNS
-        if not isinstance(records.get(column), h5py.Dataset)
+        column for column in POTENTIAL_COLUMNS if not isinstance(records.get(column), h5py.Dataset)
     ]
     if missing:
         raise ValueError(
@@ -900,30 +1064,45 @@ def _validate_potential_table(handle: h5py.File, *, path: Path) -> None:
         )
 
 
-def load_potential_records(source: str | Path, *, include_profiles: bool = False) -> list[PotentialRecord]:
+def load_potential_records(
+    source: str | Path, *, include_profiles: bool = False
+) -> list[PotentialRecord]:
     require_h5py()
     import h5py
+
     path = Path(source).expanduser().resolve()
     with h5py.File(path, "r") as handle:
         _validate_potential_table(handle, path=path)
         group = handle["records"]
         columns = {
-            name: (group[name][...] if name in _NUMERIC_COLUMNS | _INTEGER_COLUMNS else group[name].asstr()[...])
+            name: (
+                group[name][...]
+                if name in _NUMERIC_COLUMNS | _INTEGER_COLUMNS
+                else group[name].asstr()[...]
+            )
             for name in POTENTIAL_COLUMNS
         }
         rows = []
         for index in range(len(columns["id"])):
-            row = {}
+            row: dict[str, Any] = {}
             for name, values in columns.items():
                 value = values[index]
                 if name in _NUMERIC_COLUMNS:
                     row[name] = float(value) if np.isfinite(value) else None
                 elif name in _INTEGER_COLUMNS:
-                    row[name] = bool(value) if name == "reference_valid" else None if value < 0 else int(value)
+                    row[name] = (
+                        bool(value)
+                        if name == "reference_valid"
+                        else None
+                        if value < 0
+                        else int(value)
+                    )
                 else:
                     row[name] = str(value) or None
             if include_profiles and "profiles" in handle and str(row["id"]) in handle["profiles"]:
-                row["profile"] = {name: data[...] for name, data in handle["profiles"][str(row["id"])].items()}
+                row["profile"] = {
+                    name: data[...] for name, data in handle["profiles"][str(row["id"])].items()
+                }
             rows.append(PotentialRecord(**row))
         return rows
 
@@ -1374,19 +1553,23 @@ def _read_max_existing_id(path: Path) -> int:
     return int(np.max(positive))
 
 
-def plan_potential_hdf5_output(output: str | Path, *, append: bool = True, overwrite: bool = False) -> PotentialHdf5Plan:
+def plan_potential_hdf5_output(
+    output: str | Path, *, append: bool = True, overwrite: bool = False
+) -> PotentialHdf5Plan:
     path = resolve_hdf5_output_path(output)
     if path.exists() and not overwrite:
         if not append:
             raise FileExistsError(f"Output exists: {path}. Use --overwrite or --append.")
         import h5py
+
         with h5py.File(path, "r") as handle:
             _validate_potential_table(handle, path=path)
-        return PotentialHdf5Plan(path, "a", list(POTENTIAL_COLUMNS), _read_existing_source_keys(path))
+        return PotentialHdf5Plan(
+            path, "a", list(POTENTIAL_COLUMNS), _read_existing_source_keys(path)
+        )
     return PotentialHdf5Plan(path, "w", list(POTENTIAL_COLUMNS), set())
 
 
-@timed_stage("writing")
 def write_potential_records(
     records: list[PotentialRecord],
     output: str | Path,

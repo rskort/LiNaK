@@ -133,129 +133,40 @@ def apply_light_palette(widget: Any) -> None:
     widget.setAttribute(Qt.WidgetAttribute.WA_WindowPropagation, True)
 
 
-def workspace_stylesheet(colors: dict[str, str]) -> str:
-    """Return a project-workspace stylesheet using plotting GUI token names."""
-
+def studio_stylesheet() -> str:
+    c = light_colors()
     return (
-        f"QWidget#windowRoot {{ background-color: {colors['window_bg']}; color: {colors['text']}; }}"
-        f"QFrame#appHeader {{ background-color: {colors['header_bg']}; border: 1px solid {colors['border']}; border-radius: 14px; }}"
-        f"QFrame#navPanel, QFrame#inspectorPanel, QFrame#previewPanel, QFrame#taskPanel, QFrame#logPanel {{"
-        f" background-color: {colors['panel_bg']}; border: 1px solid {colors['border']}; border-radius: 14px; }}"
-        f"QFrame#previewFrame, QFrame#Card, QFrame#actionRow {{"
-        f" background-color: {colors['card_bg']}; border: 1px solid {colors['border_soft']}; border-radius: 10px; }}"
-        f"QFrame#actionRow:hover {{ background-color: {colors['panel_elevated']}; border-color: {colors['border']}; }}"
-        f"QFrame#collapsibleSection, QFrame#collapsibleSubsection {{"
-        f" background-color: {colors['card_bg']}; border: 1px solid {colors['border_soft']}; border-radius: 12px; }}"
-        f"QFrame#collapsibleSubsection {{ background-color: {colors['panel_elevated']}; border-radius: 10px; }}"
-        f"QFrame#collapsibleSectionHeader, QFrame#collapsibleSubsectionHeader, "
-        f"QFrame#collapsibleSectionBody, QFrame#collapsibleSubsectionBody {{ background: transparent; border: none; }}"
-        f"QWidget {{ color: {colors['text']}; font-size: 10pt; }}"
-        f"QLabel {{ color: {colors['text']}; background: transparent; }}"
-        f"QLabel#appTitle {{ font-size: 22px; font-weight: 700; color: {colors['heading']}; }}"
-        f"QLabel#appSubtitle, QLabel#MutedText, QLabel#sectionNote {{ color: {colors['muted_text']}; }}"
-        f"QLabel#SectionTitle, QLabel#pageTitle {{ font-size: 16px; font-weight: 700; color: {colors['heading']}; }}"
-        f"QLabel#cardTitle {{ font-weight: 700; color: {colors['heading']}; }}"
-        f"QLabel#inlineWarning {{ padding: 8px 10px; border-radius: 8px; background-color: {colors['warning_bg']};"
-        f" border: 1px solid {colors['warning_border']}; color: {colors['warning_text']}; }}"
-        f"QPushButton {{ padding: 7px 12px; border: 1px solid {colors['border']}; border-radius: 8px;"
-        f" background-color: {colors['button_bg']}; color: {colors['text']}; }}"
-        f"QPushButton:hover {{ border-color: {colors['accent']}; background-color: {colors['button_hover']}; }}"
-        f"QPushButton:pressed {{ background-color: {colors['button_pressed']}; }}"
-        f"QPushButton:disabled {{ background-color: {colors['disabled_bg']}; color: {colors['disabled_text']}; border-color: {colors['border_soft']}; }}"
-        f"QPushButton#PrimaryButton, QPushButton[role='primary'] {{ background-color: {colors['accent']}; color: {colors['accent_text']};"
-        f" border-color: {colors['accent']}; font-weight: 700; }}"
-        f"QPushButton#PrimaryButton:hover, QPushButton[role='primary']:hover {{ background-color: {colors['accent_hover']}; border-color: {colors['accent_hover']}; }}"
-        f"QPushButton#SecondaryButton {{ background-color: {colors['button_bg']}; }}"
-        f"QToolButton {{ border: 1px solid {colors['border']}; border-radius: 7px; background-color: {colors['button_bg']}; color: {colors['text']}; }}"
-        f"QToolButton:hover {{ border-color: {colors['accent']}; background-color: {colors['button_hover']}; }}"
-        f"QToolButton#collapsibleToggle {{ padding: 10px 12px; border: none; border-radius: 10px; background: transparent;"
-        f" color: {colors['heading']}; font-weight: 600; text-align: left; }}"
-        f"QToolButton#collapsibleToggle:hover {{ background-color: {colors['nav_hover']}; border: none; }}"
-        f"QLineEdit, QComboBox, QPlainTextEdit, QListWidget {{ border: 1px solid {colors['input_border']}; border-radius: 8px;"
-        f" background-color: {colors['input_bg']}; color: {colors['text']}; outline: none;"
-        f" selection-background-color: {colors['accent_soft']}; selection-color: {colors['text']}; }}"
-        f"QLineEdit, QComboBox {{ padding: 6px 8px; min-height: 18px; }}"
-        f"QPlainTextEdit {{ padding: 6px; font-family: Consolas, monospace; }}"
-        f"QLineEdit:disabled, QComboBox:disabled, QPlainTextEdit:disabled, QListWidget:disabled {{"
-        f" background-color: {colors['disabled_bg']}; color: {colors['disabled_text']}; border-color: {colors['border_soft']}; }}"
-        f"QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QListWidget:focus {{ border-color: {colors['accent']}; }}"
-        f"QComboBox::drop-down {{ border: none; width: 24px; }}"
-        f"QComboBox QAbstractItemView, QAbstractItemView {{ background-color: {colors['panel_elevated']}; color: {colors['text']};"
-        f" border: 1px solid {colors['border']}; selection-background-color: {colors['item_selected_bg']}; selection-color: {colors['item_selected_text']}; }}"
-        f"QAbstractItemView::item {{ padding: 7px 9px; }}"
-        f"QAbstractItemView::item:hover {{ background-color: {colors['item_hover']}; color: {colors['text']}; }}"
-        f"QAbstractItemView::item:selected, QAbstractItemView::item:selected:active, QAbstractItemView::item:selected:!active {{"
-        f" background-color: {colors['item_selected_bg']}; color: {colors['item_selected_text']}; }}"
-        f"QGroupBox {{ background-color: {colors['card_bg']}; border: 1px solid {colors['border_soft']}; border-radius: 12px; margin-top: 14px; }}"
-        f"QGroupBox::title {{ subcontrol-origin: margin; left: 10px; padding: 0 5px; color: {colors['heading']}; font-weight: 600; }}"
-        f"QCheckBox {{ spacing: 6px; }}"
-        f"QCheckBox::indicator, QAbstractItemView::indicator {{ width: 16px; height: 16px; border-radius: 4px;"
-        f" border: 1px solid {colors['input_border']}; background-color: {colors['input_bg']}; }}"
-        f"QCheckBox::indicator:hover, QAbstractItemView::indicator:hover {{ border-color: {colors['accent']}; }}"
-        f"QCheckBox::indicator:checked, QAbstractItemView::indicator:checked {{ background-color: {colors['accent']}; border-color: {colors['accent']}; }}"
-        f"QSplitter::handle {{ background-color: {colors['splitter']}; }}"
-        f"QScrollBar:vertical, QScrollBar:horizontal {{ background: {colors['scrollbar_track']}; border: none; margin: 0px; }}"
-        f"QScrollBar::handle:vertical, QScrollBar::handle:horizontal {{ background: {colors['scrollbar_thumb']}; border-radius: 4px; min-height: 24px; min-width: 24px; }}"
-        f"QScrollBar::handle:vertical:hover, QScrollBar::handle:horizontal:hover {{ background: {colors['scrollbar_thumb_hover']}; }}"
-        f"QScrollBar::add-line, QScrollBar::sub-line {{ width: 0px; height: 0px; }}"
-        f"QToolTip {{ background-color: {colors['tooltip_bg']}; color: {colors['tooltip_text']};"
-        f" border: 1px solid {colors['tooltip_border']}; padding: 6px 8px; }}"
-        f"QMessageBox {{ background-color: {colors['panel_bg']}; color: {colors['text']}; }}"
-        f"QMessageBox QLabel {{ color: {colors['text']}; background: transparent; }}"
-        f"QMessageBox QPushButton, QDialogButtonBox QPushButton {{ padding: 7px 12px; border: 1px solid {colors['border']};"
-        f" border-radius: 8px; background-color: {colors['button_bg']}; color: {colors['text']}; min-width: 88px; }}"
-        f"QMessageBox QPushButton:hover, QDialogButtonBox QPushButton:hover {{ border-color: {colors['accent']}; background-color: {colors['button_hover']}; }}"
-        f"QMessageBox QPushButton:pressed, QDialogButtonBox QPushButton:pressed {{ background-color: {colors['button_pressed']}; }}"
-    )
-
-
-WORKSPACE_STYLESHEET = workspace_stylesheet(light_colors())
-
-
-def _badge_colors(colors: dict[str, str]) -> dict[str, tuple[str, str, str]]:
-    return {
-        "success": (colors["success_text"], colors["success_bg"], colors["success_border"]),
-        "warning": (colors["warning_text"], colors["warning_bg"], colors["warning_border"]),
-        "danger": (colors["danger_text"], colors["danger_bg"], colors["danger_border"]),
-        "info": (colors["info_text"], colors["info_bg"], colors["info_border"]),
-        "neutral": (colors["badge_text"], colors["badge_bg"], colors["badge_border"]),
-        "queued": (colors["muted_text"], colors["panel_elevated"], colors["border"]),
-        "canceling": (colors["warning_text"], colors["warning_bg"], colors["warning_border"]),
-        "canceled": (colors["muted_text"], colors["button_bg"], colors["border_soft"]),
-        "external": (colors["badge_text"], colors["badge_bg"], colors["badge_border"]),
-        "generated": (colors["info_text"], colors["info_bg"], colors["info_border"]),
-        "running": (colors["info_text"], colors["info_bg"], colors["info_border"]),
-    }
-
-
-def _clamp_fraction(value: float | None) -> float | None:
-    if value is None:
-        return None
-    return max(0.0, min(1.0, float(value)))
-
-
-def badge_style(
-    tone: str,
-    *,
-    progress_fraction: float | None = None,
-    colors: dict[str, str] | None = None,
-) -> str:
-    tokens = colors or light_colors()
-    badge_colors = _badge_colors(tokens)
-    fg, bg, border = badge_colors.get(tone, badge_colors["neutral"])
-    fraction = _clamp_fraction(progress_fraction)
-    if tone == "running" and fraction is not None:
-        stop = int(round(fraction * 100.0))
-        return (
-            f"color: {tokens['heading']}; "
-            "background: qlineargradient(x1:0, y1:0, x2:1, y2:0, "
-            f"stop:0 {tokens['accent']}, stop:{fraction:.3f} {tokens['accent_hover']}, "
-            f"stop:{fraction:.3f} {tokens['info_bg']}, stop:1 {tokens['info_bg']}); "
-            f"border: 1px solid {tokens['accent']}; border-radius: 999px; "
-            "padding: 3px 8px; font-weight: 700;"
-            f" /* progress {stop}% */"
-        )
-    return (
-        f"color: {fg}; background: {bg}; border: 1px solid {border}; "
-        "border-radius: 999px; padding: 3px 8px; font-weight: 600;"
+        f"QMainWindow, QWidget#studioRoot, QWidget#studioHome, QWidget#studioStartBody {{ background: {c['window_bg']}; color: {c['text']}; }}"
+        f"QWidget {{ font-family: 'Segoe UI', 'DejaVu Sans'; font-size: 10pt; color: {c['text']}; }}"
+        f"QMenuBar {{ background: {c['panel_bg']}; border-bottom: 1px solid {c['border_soft']}; padding: 3px 4px; }}"
+        f"QMenuBar::item {{ padding: 5px 10px; background: transparent; }}"
+        f"QMenuBar::item:selected {{ background: {c['accent_soft']}; border-radius: 4px; }}"
+        f"QTabWidget::pane {{ border: none; }}"
+        f"QTabBar::tab {{ background: {c['window_bg']}; padding: 9px 16px; border: none; border-bottom: 2px solid transparent; }}"
+        f"QTabBar::tab:selected {{ background: {c['panel_bg']}; border-bottom: 2px solid {c['accent']}; }}"
+        f"QLabel#studioTitle {{ font-size: 32px; font-weight: 700; color: {c['heading']}; }}"
+        f"QLabel#studioIntro {{ font-size: 15px; color: {c['muted_text']}; }}"
+        f"QLabel#studioSectionTitle {{ font-size: 16px; font-weight: 600; color: {c['heading']}; }}"
+        f"QLabel#studioMuted {{ color: {c['muted_text']}; font-size: 9pt; }}"
+        f"QPushButton {{ border: 1px solid {c['border']}; border-radius: 6px; padding: 7px 12px; background: {c['button_bg']}; }}"
+        f"QPushButton:hover {{ background: {c['button_hover']}; border-color: {c['accent']}; }}"
+        f"QPushButton#studioPrimary {{ background: {c['accent']}; color: white; border: 1px solid {c['accent']}; padding: 12px 22px; font-weight: 600; }}"
+        f"QPushButton#studioPrimary:hover {{ background: {c['accent_hover']}; }}"
+        f"QPushButton:disabled {{ color: {c['disabled_text']}; background: {c['disabled_bg']}; }}"
+        f"QListWidget {{ background: {c['input_bg']}; border: 1px solid {c['border_soft']}; border-radius: 8px; outline: none; }}"
+        f"QListWidget#recentResults {{ padding: 4px; }}"
+        f"QListWidget#settingsCategories {{ background: transparent; border: none; }}"
+        f"QListWidget#settingsCategories::item {{ padding: 12px 14px; border-radius: 6px; margin-bottom: 3px; }}"
+        f"QListWidget#settingsCategories::item:selected {{ background: {c['accent_soft']}; color: {c['text']}; }}"
+        f"QListWidget#settingsCategories::item:hover {{ background: {c['item_hover']}; }}"
+        f"QLabel#settingsTitle {{ font-size: 24px; font-weight: 600; color: {c['heading']}; }}"
+        f"QLabel#settingsGroupTitle {{ font-weight: 600; padding-top: 8px; color: {c['heading']}; }}"
+        f"QLabel#settingsError {{ color: {c['danger_text']}; padding: 6px; }}"
+        f"QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{ background: {c['input_bg']}; border: 1px solid {c['input_border']}; border-radius: 5px; padding: 5px; selection-background-color: {c['accent']}; }}"
+        f"QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{ border-color: {c['accent']}; }}"
+        f"QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{ background: {c['disabled_bg']}; color: {c['disabled_text']}; }}"
+        f"QFrame#studioWarning {{ border: 1px solid {c['warning_border']}; border-radius: 6px; background: {c['warning_bg']}; }}"
+        f"QFrame#studioWarning QLabel {{ color: {c['warning_text']}; }}"
+        f"QMenu {{ background: {c['panel_bg']}; border: 1px solid {c['border']}; }}"
+        f"QMenu::item {{ padding: 7px 24px; }} QMenu::item:selected {{ background: {c['accent_soft']}; }}"
     )

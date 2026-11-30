@@ -448,6 +448,7 @@ def test_plot_window_logs_navigation_queued_render_detach_and_failure(app, monke
             assert overlay.isVisible()
             assert window._preview_label.text() == ""
             from linak.plot.gui_session import PlotProgress
+
             current_title = overlay.indicator.title_label.text()
             window._handle_preview_progress(-1, PlotProgress("Checking files", "obsolete.h5"))
             assert overlay.indicator.title_label.text() == current_title

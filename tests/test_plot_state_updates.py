@@ -76,14 +76,13 @@ def exercise_panel(monkeypatch, analysis, inspect, *, settings_updates=None):
         except BaseException as error:
             failures.append(error)
         finally:
-            window._cleanup_preview_artifacts()
+            window.dispose()
             window.hide()
             window.deleteLater()
             application.processEvents()
         return 0
 
-    monkeypatch.setattr(QApplication, "exec", run)
-    plot_gui.launch_plot_settings_panel(
+    panel = plot_gui.create_plot_settings_panel(
         title="State regression",
         initial_settings=settings,
         default_profile_settings=settings,
@@ -92,6 +91,8 @@ def exercise_panel(monkeypatch, analysis, inspect, *, settings_updates=None):
         on_save=lambda *args: "saved",
         on_resolve_series_defaults=resolve,
     )
+    panel.showMaximized()
+    run(app)
     if failures:
         raise failures[0]
     assert checked == [True]
@@ -134,12 +135,20 @@ def test_orientation_duplicate_axes_warn_and_keep_the_valid_preview(monkeypatch,
         assert window._collect_settings()["orientation_heatmap_y_axis"] == "distance"
         assert not exceptions
 
-    exercise_panel(monkeypatch, "orientation", inspect, settings_updates={
-        "view_mapping": serialize_plot_view_mapping(orientation_plot_options_to_view_mapping(
-            orientation_heatmap_kind="spatial")),
-        "_profile_filter_options": {"orientation_sparse_grid_available": True,
-            "orientation_spatial_density_available": True},
-    })
+    exercise_panel(
+        monkeypatch,
+        "orientation",
+        inspect,
+        settings_updates={
+            "view_mapping": serialize_plot_view_mapping(
+                orientation_plot_options_to_view_mapping(orientation_heatmap_kind="spatial")
+            ),
+            "_profile_filter_options": {
+                "orientation_sparse_grid_available": True,
+                "orientation_spatial_density_available": True,
+            },
+        },
+    )
 
 
 def test_orientation_swapped_axes_restore_without_a_transient_duplicate_warning(monkeypatch):
@@ -152,8 +161,11 @@ def test_orientation_swapped_axes_restore_without_a_transient_duplicate_warning(
 
     def inspect(window, app):
         settings = window._collect_settings()
-        settings["view_mapping"] = serialize_plot_view_mapping(orientation_plot_options_to_view_mapping(
-            orientation_heatmap_kind="spatial", heatmap_x_axis="y", heatmap_y_axis="x"))
+        settings["view_mapping"] = serialize_plot_view_mapping(
+            orientation_plot_options_to_view_mapping(
+                orientation_heatmap_kind="spatial", heatmap_x_axis="y", heatmap_y_axis="x"
+            )
+        )
         settings.pop("orientation_view_states", None)
         window._suspend_preview_events = True
         try:
@@ -166,12 +178,20 @@ def test_orientation_swapped_axes_restore_without_a_transient_duplicate_warning(
         assert "Warning:" not in window.orientation_spatial_note.text()
         assert not exceptions
 
-    exercise_panel(monkeypatch, "orientation", inspect, settings_updates={
-        "view_mapping": serialize_plot_view_mapping(orientation_plot_options_to_view_mapping(
-            orientation_heatmap_kind="spatial")),
-        "_profile_filter_options": {"orientation_sparse_grid_available": True,
-            "orientation_spatial_density_available": True},
-    })
+    exercise_panel(
+        monkeypatch,
+        "orientation",
+        inspect,
+        settings_updates={
+            "view_mapping": serialize_plot_view_mapping(
+                orientation_plot_options_to_view_mapping(orientation_heatmap_kind="spatial")
+            ),
+            "_profile_filter_options": {
+                "orientation_sparse_grid_available": True,
+                "orientation_spatial_density_available": True,
+            },
+        },
+    )
 
 
 @pytest.mark.parametrize("ratio", [1, 1.25, 2])
@@ -197,9 +217,11 @@ def test_tiny_preview_uses_safe_dpi_and_reports_deferred_draw_errors(monkeypatch
         assert canvas.width() >= 504
         assert canvas.height() >= 288
         canvas.draw()
+
         # Exercise Qt's deferred callback, where the caller's try/except cannot help.
         def fail(*args, **kwargs):
             raise RuntimeError("Could not set the fontsize (invalid ppem value; error code 0x97)")
+
         with monkeypatch.context() as patch:
             patch.setattr(Figure, "draw", fail)
             canvas.draw_idle()
@@ -272,7 +294,7 @@ def test_advanced_editors_are_guided_and_preserve_shared_settings(monkeypatch):
     exercise_panel(monkeypatch, "density", inspect)
 
 
-def test_density_mapping_groups_raw_species_by_element(monkeypatch):
+def test_density_mapping_visibility_is_owned_by_layers(monkeypatch):
     options = [
         {"value": "H", "label": "H"},
         {"value": "Pt", "label": "Pt"},
@@ -283,19 +305,12 @@ def test_density_mapping_groups_raw_species_by_element(monkeypatch):
     ]
 
     def inspect(window, _app):
-        assert set(window._density_species_checkboxes) == {
-            "H",
-            "Pt",
-            "mol:H",
-            "mol:H2O",
-        }
-        assert window._density_species_checkboxes["Pt"].text() == "Pt"
-        assert window._density_species_checkboxes["mol:H"].text() == "free H"
-        assert window._density_species_checkboxes["mol:H2O"].text() == "H2O"
-        assert window._density_species_checkboxes["Pt"].isChecked()
-        assert window._density_species_checkboxes["mol:H2O"].isChecked()
-        assert not window._density_species_checkboxes["H"].isChecked()
-        assert not window._density_species_checkboxes["mol:H"].isChecked()
+        assert not hasattr(window, "_density_species_checkboxes")
+        assert window._series_enabled_data == [False, True]
+        settings = window._collect_settings()
+        assert "density_enabled_species" not in settings
+        window._set_all_series_enabled(True)
+        assert all(window._series_enabled_data)
 
     exercise_panel(
         monkeypatch,
@@ -920,44 +935,3 @@ def test_studio_stays_light_for_system_palette_changes_and_detached_preview(
         assert_light_window(window)
 
     exercise_panel(monkeypatch, "position", inspect)
-
-
-def test_workspace_and_settings_dialog_stay_light_under_system_palette(
-    simulated_system_palette, tmp_path
-):
-    from ase import Atoms
-    from ase.io import write
-    from linak.gui.actions import ActionRegistry
-    from linak.gui.detection import detect_project_item
-    from linak.gui.model import ProjectStore
-    from linak.gui.workspace import ProjectWorkspaceWindow, SettingsDialog
-
-    app, system = simulated_system_palette
-    store = ProjectStore(tmp_path / "project")
-    store.initialize()
-    workspace = ProjectWorkspaceWindow(store)
-    source = tmp_path / "trajectory.xyz"
-    write(source, Atoms("O", positions=[[0, 0, 0]]))
-    dialog = None
-    try:
-        workspace.show()
-        app.processEvents()
-        assert_light_window(workspace.window)
-        dialog = SettingsDialog(
-            workspace.window,
-            action=ActionRegistry().by_id("convert"),
-            item=detect_project_item(source, origin="external"),
-            project_dir=store.project_dir,
-        )
-        dialog.dialog.show()
-        app.setPalette(system)
-        app.processEvents()
-        assert_light_window(workspace.window)
-        assert_light_window(dialog.dialog)
-    finally:
-        if dialog is not None:
-            dialog.dialog.close()
-            dialog.dialog.deleteLater()
-        workspace.window.close()
-        workspace.window.deleteLater()
-        app.processEvents()

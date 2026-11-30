@@ -32,10 +32,10 @@ bypass both layered and rough plane estimation.
 
 ```bash
 linak apply convert trajectory.xyz --surface-distance-mode nearest-atom --surface-elements Pt
-linak compute density trajectory.traj.h5
-linak compute position trajectory.traj.h5 --species mol:H2O
-linak compute cn trajectory.traj.h5 --species K O --cutoff 3.5
-linak compute orientation trajectory.traj.h5
+linak compute density LiNaK_outputs/trajectory.traj.h5
+linak compute position LiNaK_outputs/trajectory.traj.h5 --species mol:H2O
+linak compute cn LiNaK_outputs/trajectory.traj.h5 --species K O --cutoff 3.5
+linak compute orientation LiNaK_outputs/trajectory.traj.h5
 ```
 
 Conversion records the effective distance mode, substrate elements, fixed-atom
@@ -121,11 +121,38 @@ coordinate definition is source data: recompute the trajectory with the other
 Saved nearest-distance results carry an explicit observable kind, definition
 version, weighting channels, coordinate axes, bin widths and units. Unmarked legacy
 nearest-density results require recomputation; valid plane-density results remain
-readable. See [density and distance distributions](density-distributions.md) for
-commands and the measured complete-trajectory performance.
+readable. Plotting saved results does not require the source trajectory.
 
 Water-orientation distributions, coordination numbers, Cartesian positions,
 molecular topology and their existing selection conventions are unchanged.
+
+## Distribution units and supported views
+
+For each bin, divide the accumulated mass or population by the number of frames
+and the plotted coordinate bin widths. Integrating a 1D distribution recovers
+the average mass or population in the selected domain. Both weighting channels
+are computed together.
+
+| Observable | 1D | 2D |
+| --- | --- | --- |
+| Atomic number distribution | atoms/Angstrom | atoms/Angstrom^2 |
+| Molecular number distribution | molecules/Angstrom | molecules/Angstrom^2 |
+| Mass distribution | amu/Angstrom | amu/Angstrom^2 |
+
+Use grid-backed output (`--outputs all`, the default, or `--outputs 3d`) for
+spatial filtering and 2D projections. Distance, X/Distance, and Y/Distance are
+supported, with either axis order for maps. Z/Distance and duplicate axes are
+unavailable, as are Cartesian XY/XZ/YZ maps in nearest-distance mode.
+
+```console
+linak plot LiNaK_outputs/trajectory.density.h5 --no-gui --quantity number
+linak plot LiNaK_outputs/trajectory.density.h5 --no-gui --view-type 2d --2d-x-axis x --2d-y-axis distance --quantity mass
+```
+
+Nearest-distance distributions do not describe volumetric density or signed
+metal-layer positions. Use Cartesian or surface-plane coordinates for layer
+structure. Recompute with `--surface-distance-mode plane` to change the source
+coordinate definition.
 
 ## Performance
 
@@ -133,14 +160,3 @@ Only the current frame's trees and geometry key are retained. Target queries are
 vectorized in bounded blocks, and species share the frame's substrate structure.
 There are no target-by-substrate matrices in the production query path and no
 trajectory-wide distance cache. Plane queries bypass this infrastructure.
-
-The historical kernel benchmark used a moving 675-atom metal slab and 900
-targets, with an independent bounded brute-force MIC comparison. Its standalone
-runner was removed during cleanup; the summary below is retained.
-
-On the local Windows/Python 3.12 environment, three 200-frame runs took 0.178,
-0.175, and 0.182 seconds (median 0.178 s, about 1,126 frames/s for search build
-and queries). Peak process memory was 109 MiB, including the brute-force check
-and imported scientific libraries. The maximum error against the MIC reference
-was 7.1e-15 Å. These timings measure the geometric kernel; complete trajectory
-analysis also includes I/O, selections, topology, histograms, and output writing.

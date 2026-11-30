@@ -5,6 +5,8 @@ reservoir, including when it crosses the cube boundary; it is not split at
 an arbitrary periodic cut into two competing references.
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass, fields
 import hashlib
 import json
@@ -336,7 +338,7 @@ def evaluate_reference(
     perturbation: tuple[float, float] = (0, 0),
 ) -> tuple[dict, np.ndarray]:
     """Apply a geometric interval, returning diagnostics and integration weights."""
-    reasons = []
+    reasons: list[str] = []
     result = {
         "valid": False,
         "reasons": reasons,

@@ -17,9 +17,6 @@ from linak.analysis.temperature import (
     save_temperature_profiles,
 )
 from linak.cli import main
-from linak.gui.actions import ActionRegistry
-from linak.gui.defaults import readiness_for_action
-from linak.gui.detection import detect_project_item
 from linak.storage.hdf5_utils import read_linak_hdf5_profiles
 
 
@@ -189,11 +186,16 @@ def test_velocity_temperature_reuses_cached_atomic_masses(monkeypatch, tmp_path:
     frames = temperature_module._iter_velocity_xyz(velocity)
     assert len(profiles) == 4
     for profile in profiles:
-        expected = [temperature_module._temperature_for_selection(
-            symbols=symbols, velocities=velocities, indices=profile.atom_indices,
-            velocity_factor=temperature_module._velocity_factor(profile.velocity_unit)[1],
-            remove_com=False,
-        ) for _step, _time, symbols, velocities in frames]
+        expected = [
+            temperature_module._temperature_for_selection(
+                symbols=symbols,
+                velocities=velocities,
+                indices=profile.atom_indices,
+                velocity_factor=temperature_module._velocity_factor(profile.velocity_unit)[1],
+                remove_com=False,
+            )
+            for _step, _time, symbols, velocities in frames
+        ]
         np.testing.assert_allclose(profile.temperature_K, expected, rtol=1e-12)
     assert all(profile.frame_index is profiles[0].frame_index for profile in profiles[1:])
     assert all(profile.time_fs is profiles[0].time_fs for profile in profiles[1:])
@@ -300,26 +302,6 @@ def test_temperature_cli_velocity_accepts_pt_top_labels(tmp_path: Path) -> None:
         == 0
     )
     assert output.exists()
-
-
-def test_gui_detects_temperature_sources_and_velocity_readiness(tmp_path: Path) -> None:
-    temp = tmp_path / "run-1.temp"
-    temp.write_text("10 5.0 100.0\n", encoding="utf-8")
-    velocity = tmp_path / "run-vel-1.xyz"
-    _write_velocity_xyz(velocity)
-    position = tmp_path / "run-pos-1.xyz"
-    position.write_text("1\ncomment\nO 0 0 0\n", encoding="utf-8")
-
-    registry = ActionRegistry()
-    action = registry.by_id("temperature")
-    temp_item = detect_project_item(temp, origin="external")
-    velocity_item = detect_project_item(velocity, origin="external")
-    position_item = detect_project_item(position, origin="external")
-
-    assert temp_item.item_type == "temperature_file"
-    assert action.supports(temp_item)
-    assert readiness_for_action(action, velocity_item).available
-    assert not readiness_for_action(action, position_item).available
 
 
 @pytest.mark.parametrize(

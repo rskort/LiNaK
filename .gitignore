@@ -15,9 +15,9 @@ dist/
 .coverage
 htmlcov/
 LiNaK_outputs/
-LiNaK_project*
 .smoke_*
 pytest*
+*.pptx
 
 # Type checking / lint caches
 .mypy_cache/
@@ -32,6 +32,7 @@ env/
 # IDE/editor
 .idea/
 .vscode/
+AGENTS.md
 
 # Misc
 *.log
@@ -40,6 +41,7 @@ env/
 data/
 
 # Temporary files
+/.tmp/
 *tmp*
 *temp*
 !src/linak/temporary_resources.py
@@ -48,4 +50,3 @@ data/
 !src/linak/plot/mappings/temperature_mapping.py
 !docs/temperature.md
 !tests/test_temperature.py
-!docs/plot-gui-unification-plan.md

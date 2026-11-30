@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..parallel import analysis_execution, batches, bounded_map, frame_batch_size, stage_workers, timed_stage
+from ..parallel import analysis_execution, batches, bounded_map, frame_batch_size, stage_workers
 
 from collections.abc import Mapping, Sequence
 from contextlib import closing
@@ -421,7 +421,6 @@ def _warn_missing_temperature_regions(
     return True
 
 
-@timed_stage("loading")
 def _read_numeric_table(path: str | Path, *, skip_comments: bool) -> np.ndarray:
     rows: list[list[float]] = []
     with Path(path).expanduser().resolve().open("r", encoding="utf-8", errors="replace") as handle:
@@ -579,7 +578,6 @@ def _parse_velocity_frame_comment(comment: str, frame_index: int) -> tuple[int, 
     return int(match.group(1)), float(match.group(2))
 
 
-@timed_stage("loading")
 def _iter_velocity_xyz(
     path: Path,
     *,
@@ -656,7 +654,7 @@ def compute_temperature_from_velocity_xyz(
     velocity_unit: str = "auto",
     remove_com: bool = False,
     atom_aliases: Any = None,
-    threads: int | None = 1,
+    threads: int | None = None,
     memory_budget_mib: float | None = None,
 ) -> list[TemperatureProfile]:
     """Compute element and/or region temperatures from a CP2K velocity XYZ file."""
@@ -743,27 +741,45 @@ def compute_temperature_from_velocity_xyz(
         selected_masses_by_layout = {
             layout: masses[indices] for layout, masses in masses_by_symbol_layout.items()
         }
-        def compute_batch(chunk, indices=indices, selected_masses_by_layout=selected_masses_by_layout):
+
+        def compute_batch(
+            chunk, indices=indices, selected_masses_by_layout=selected_masses_by_layout
+        ):
             indices_in_time = [item[0] for item in chunk]
-            velocities = np.stack([np.asarray(item[1][3], float)[indices] for item in chunk]) * factor
-            masses = np.stack([selected_masses_by_layout[symbol_layout_by_frame[i]] for i in indices_in_time])
+            velocities = (
+                np.stack([np.asarray(item[1][3], float)[indices] for item in chunk]) * factor
+            )
+            masses = np.stack(
+                [selected_masses_by_layout[symbol_layout_by_frame[i]] for i in indices_in_time]
+            )
             dof = 3 * len(indices)
             if remove_com:
                 dof -= 3
                 if len(indices) > 1:
-                    com = np.sum(velocities * masses[:, :, None], axis=1) / np.sum(masses, axis=1)[:, None]
+                    com = (
+                        np.sum(velocities * masses[:, :, None], axis=1)
+                        / np.sum(masses, axis=1)[:, None]
+                    )
                     velocities = velocities - com[:, None, :]
             if dof <= 0:
                 temperature = np.full(len(chunk), np.nan)
             else:
-                energy = .5 * np.sum(masses[:, :, None] * velocities * velocities, axis=(1, 2))
-                temperature = 2. * energy / (dof * BOLTZMANN_J_PER_K)
+                energy = 0.5 * np.sum(masses[:, :, None] * velocities * velocities, axis=(1, 2))
+                temperature = 2.0 * energy / (dof * BOLTZMANN_J_PER_K)
             return indices_in_time, temperature
 
         chunk_size = frame_batch_size(len(indices) * 128, maximum=64)
-        workers = stage_workers('temperature.velocities', (len(frames) + chunk_size - 1) // chunk_size,
-                                 bytes_per_task=max(1024 * 1024, len(indices) * chunk_size * 128))
-        for frame_indices, temperatures in bounded_map(compute_batch, batches(enumerate(frames), chunk_size), workers=workers, stage='temperature.velocities'):
+        workers = stage_workers(
+            "temperature.velocities",
+            (len(frames) + chunk_size - 1) // chunk_size,
+            bytes_per_task=max(1024 * 1024, len(indices) * chunk_size * 128),
+        )
+        for frame_indices, temperatures in bounded_map(
+            compute_batch,
+            batches(enumerate(frames), chunk_size),
+            workers=workers,
+            stage="temperature.velocities",
+        ):
             values[frame_indices] = temperatures
         profiles.append(
             TemperatureProfile(
@@ -813,7 +829,7 @@ def compute_temperature_profiles(
     velocity_unit: str = "auto",
     remove_com: bool = False,
     atom_aliases: Any = None,
-    threads: int | None = 1,
+    threads: int | None = None,
     memory_budget_mib: float | None = None,
 ) -> list[TemperatureProfile]:
     """Compute or load temperature profiles from a supported source file."""
@@ -879,7 +895,6 @@ def _temperature_profile_hdf5_payload(profile: TemperatureProfile) -> dict[str, 
     }
 
 
-@timed_stage("writing")
 def save_temperature_profiles(
     profiles: list[TemperatureProfile],
     output: str | Path,

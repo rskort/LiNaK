@@ -192,6 +192,9 @@ with:
 - same-species RDF: `rho_B^(t) = (N_B^(t) - 1) / V^(t)`
 
 The same-species form matches the observed self-excluded ordered-pair counting.
+For overlapping atom or molecular selections, the expected count instead uses
+the number of eligible ordered pairs divided by the cell volume, multiplied by
+the shell volume. Shared-member pairs are excluded from that count.
 
 LiNaK accumulates:
 
@@ -209,8 +212,10 @@ writing `0`.
 
 ## Parallel Execution
 
-When beneficial, LiNaK splits frames into chunks and processes them in worker
-processes.
+When beneficial, LiNaK splits frames into bounded batches. Molecular batches
+and supported orthorhombic distance kernels use threads; the general backend
+uses processes where appropriate. Worker selection follows the shared
+[compute parallelism policy](compute-parallelism.md).
 
 Parallel execution changes throughput only. The stored RDF remains the same sum
 over frame-level observed and expected contributions.
@@ -242,8 +247,8 @@ current package.
 - The chosen `bin_width` affects smoothness and noise.
 - The chosen `r_max` limits the physically interpreted range.
 - Small selections or short trajectories can produce noisy RDFs.
-- Ordinary species-resolved usage is the intended interpretation of the RDF
-  normalization.
+- Molecular and overlapping selections exclude shared-member pairs from both
+  observed counts and ideal-gas normalization.
 
 ## Why RDF Matters Elsewhere In LiNaK
 

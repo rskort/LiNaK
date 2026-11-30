@@ -2,6 +2,16 @@
 
 from __future__ import annotations
 
+from .preview_data import (
+    PreviewRenderContext,
+    apply_preview_geometry,
+    array_capture_enabled,
+    cached_preview_preparation,
+    plot_line,
+    preview_context,
+    preview_rendering,
+)
+
 from .settings_validation import validate_source_descriptor
 from .rendering import PlotFigure, validate_render_settings
 
@@ -566,7 +576,8 @@ def _display_x_values(
     scale: float,
     offset: float,
 ) -> np.ndarray:
-    return scale * _base_x_values(x_values, y_values) + offset
+    base = _base_x_values(x_values, y_values)
+    return base if scale == 1.0 and offset == 0.0 else scale * base + offset
 
 
 def _error_provenance_family(
@@ -1845,6 +1856,13 @@ def _update_legend(
     artist_order: Sequence[Any] | None = None,
 ) -> Any:
     """Rebuild legend proxies from current artists using the shared presentation policy."""
+    # Every density mesh covers the axes. Searching all its cell paths for
+    # "best" creates huge temporary geometry; use a stable corner for Auto.
+    if getattr(ax, "_linak_density_masks", False):
+        if location == "best":
+            location = "upper right"
+        if options and (options.get("loc") == "best" or options.get("loc") == 0):
+            options = {**options, "loc": "upper right"}
     handles, labels = ax.get_legend_handles_labels()
 
     def visible(handle):
@@ -1868,7 +1886,56 @@ def _update_legend(
         kwargs["ncol"] = kwargs["ncols"]
     kwargs.setdefault("handles", [h for h, _ in pairs])
     kwargs.setdefault("labels", [label for _, label in pairs])
+    structure = (
+        tuple(label for _, label in pairs),
+        title,
+        location,
+        style.legend_font_size,
+        style.font_family,
+        style.font_color,
+        repr(options),
+    )
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Rectangle
+
+    proxies = getattr(old, "legend_handles", getattr(old, "legendHandles", []))
+    if (
+        old is not None
+        and getattr(old, "_linak_structure", None) == structure
+        and len(proxies) == len(pairs)
+        and not (options or {}).get("handler_map")
+        and not {"handles", "labels"}.intersection(options or {})
+    ):
+        compatible = all(
+            (isinstance(proxy, Line2D) and isinstance(source, Line2D))
+            or (isinstance(proxy, Rectangle) and isinstance(source, Rectangle))
+            for proxy, (source, _) in zip(proxies, pairs)
+        )
+        if compatible:
+            for proxy, (source, _) in zip(proxies, pairs):
+                proxy.set_alpha(source.get_alpha())
+                if isinstance(proxy, Line2D):
+                    for name in (
+                        "color",
+                        "linewidth",
+                        "linestyle",
+                        "marker",
+                        "markersize",
+                        "markerfacecolor",
+                        "markeredgecolor",
+                        "markeredgewidth",
+                    ):
+                        getattr(proxy, "set_" + name)(getattr(source, "get_" + name)())
+                else:
+                    proxy.set_facecolor(source.get_facecolor())
+                    proxy.set_edgecolor(source.get_edgecolor())
+                    proxy.set_hatch(source.get_hatch())
+            return old
     legend = ax.legend(**kwargs)
+    legend._linak_structure = structure
+    from .preview_data import bound_preview_legend
+
+    bound_preview_legend(legend)
     for text in legend.get_texts():
         text.set_color(style.font_color)
         if not kwargs.get("prop"):
@@ -2062,14 +2129,21 @@ def _plotted_xy_series_payload(
     finite_mask = np.isfinite(x_data) & np.isfinite(y_data)
     x_export = np.asarray(x_data[finite_mask], dtype=float)
     y_export = np.asarray(y_data[finite_mask], dtype=float)
+    if array_capture_enabled():
+        x_export.flags.writeable = False
+        y_export.flags.writeable = False
     return {
         "series_id": str(series_id),
         "series_label": normalize_plot_text(str(series_label)),
         "series_kind": str(series_kind),
-        "x": x_export.tolist(),
-        "y": y_export.tolist(),
+        "x": x_export if array_capture_enabled() else x_export.tolist(),
+        "y": y_export if array_capture_enabled() else y_export.tolist(),
         "point_count": int(x_export.size),
-        "source_point_indices": np.flatnonzero(finite_mask).tolist(),
+        "source_point_indices": (
+            np.flatnonzero(finite_mask)
+            if array_capture_enabled()
+            else np.flatnonzero(finite_mask).tolist()
+        ),
     }
 
 
@@ -2214,8 +2288,11 @@ def _validate_section_width_request(x: np.ndarray, *, bin_width: float) -> None:
         )
 
     source_bin_width = _resolve_meaningful_source_bin_width(finite_x)
-    if (source_bin_width is not None and float(bin_width) < source_bin_width
-            and not np.isclose(bin_width, source_bin_width, rtol=1e-6, atol=1e-12)):
+    if (
+        source_bin_width is not None
+        and float(bin_width) < source_bin_width
+        and not np.isclose(bin_width, source_bin_width, rtol=1e-6, atol=1e-12)
+    ):
         raise ValueError(
             f"Section width {float(bin_width):.6g} is smaller than the data bin width "
             f"{source_bin_width:.6g}. Use a width >= {source_bin_width:.6g}."
@@ -2352,6 +2429,7 @@ def _prepare_plot_series_data(
     return transformed_x, transformed_y, normalized_count
 
 
+@cached_preview_preparation
 def _prepare_line_render_series(
     *,
     x_series: list[np.ndarray],
@@ -2581,6 +2659,7 @@ def _prepare_line_render_series(
                 if str(analysis_name).lower() == "potential" and raw_sampling == "auto":
                     error_reason = "Record IDs do not establish temporal order or independence. Specify temporal or independent sampling and group records."
             elif requested_stat == "block_ci":
+                assert plot_stats.resampling is not None
                 try:
                     normalize_draws = None
                     if applied:
@@ -2786,6 +2865,7 @@ def plot_line_series(
 ) -> Path | None:
     """Plot a single line using the shared LiNaK style."""
     from .gui_session import report_progress
+
     report_progress("Drawing plot")
     resolved_fit_config = None if fit_config is None else dict(fit_config)
     if fit_enabled or fit_label not in {None, ""} or fit_show_in_legend is False:
@@ -2907,6 +2987,9 @@ def plot_heatmap_series(
     savefig_kwargs: dict[str, Any] | None = None,
     suppress_output_log: bool = False,
     keep_figure_open: bool = False,
+    render_context: PreviewRenderContext | None = None,
+    preview_moments: dict[str, Any] | None = None,
+    preview_density: np.ndarray | None = None,
     heatmap_vmin: float | None = None,
     heatmap_vmax: float | None = None,
     heatmap_cmap: str | None = None,
@@ -2921,9 +3004,15 @@ def plot_heatmap_series(
     heatmap_colorbar_aspect: float | None = None,
     annotations: list[dict[str, Any]] | None = None,
     capture_state_extra: dict[str, Any] | None = None,
+    heatmap_layers: list[dict[str, Any]] | None = None,
+    legend: bool | None = None,
+    legend_title: str | None = None,
+    legend_loc: str = "best",
+    legend_kwargs: dict[str, Any] | None = None,
 ) -> Path | None:
     """Plot a pcolormesh heatmap using the shared LiNaK plot contract."""
     from .gui_session import report_progress
+
     report_progress("Drawing plot")
     from matplotlib.colors import LogNorm
 
@@ -2936,77 +3025,122 @@ def plot_heatmap_series(
     rc_context_args: dict[str, Any] = {"font.family": style.font_family, "text.parse_math": True}
     if matplotlib_rc is not None:
         rc_context_args.update(dict(matplotlib_rc))
-    with plt.rc_context(rc_context_args):
+    with (
+        plt.rc_context(rc_context_args),
+        preview_rendering(None if output is not None else render_context or preview_context()),
+    ):
         fig, ax = plt.subplots(figsize=style.figure_size, FigureClass=PlotFigure)
         register_cancel_cleanup(lambda: plt.close(fig))
         figure_alpha = _apply_figure_kwargs(fig, figure_kwargs)
+        apply_preview_geometry(fig)
 
-        heatmap_array = np.asarray(z_values, dtype=float)
-        mesh_kwargs: dict[str, Any] = {
-            "shading": "flat",
-            "cmap": heatmap_cmap or "turbo",
-        }
-        resolved_vmin = None if heatmap_vmin is None else float(heatmap_vmin)
-        resolved_vmax = None if heatmap_vmax is None else float(heatmap_vmax)
-        if heatmap_log_scale:
-            if resolved_vmin is not None and resolved_vmin <= 0.0:
-                raise ValueError("Heatmap log scale requires a positive heatmap_vmin.")
-            if resolved_vmax is not None and resolved_vmax <= 0.0:
-                raise ValueError("Heatmap log scale requires a positive heatmap_vmax.")
-            positive = heatmap_array[np.isfinite(heatmap_array) & (heatmap_array > 0.0)]
-            if positive.size == 0:
-                raise ValueError("Heatmap log scale requires at least one positive heatmap value.")
-            if resolved_vmin is None:
-                resolved_vmin = float(np.min(positive))
-            if resolved_vmax is None:
-                resolved_vmax = float(np.max(positive))
-            if resolved_vmax < resolved_vmin:
-                raise ValueError("Heatmap log scale requires heatmap_vmax >= heatmap_vmin.")
-            mesh_kwargs["norm"] = LogNorm(vmin=resolved_vmin, vmax=resolved_vmax)
-            heatmap_array = np.ma.masked_less_equal(np.ma.masked_invalid(heatmap_array), 0.0)
+        layer_states: dict[str, dict[str, Any]] = {}
+        if heatmap_layers is not None:
+            from .density_masks import draw_density_masks
+
+            layer_states, _handles = draw_density_masks(ax, heatmap_layers, style=style)
+            first_layer = next(iter(layer_states.values()), {})
+            mesh = first_layer.get("artist")
+            colorbar = first_layer.get("colorbar")
+            _update_legend(
+                ax,
+                style=style,
+                enabled=legend,
+                title=legend_title,
+                location=legend_loc,
+                options=legend_kwargs,
+            )
         else:
-            mesh_kwargs["vmin"] = resolved_vmin
-            mesh_kwargs["vmax"] = resolved_vmax
+            heatmap_array = np.asarray(z_values, dtype=float)
+            mesh_kwargs: dict[str, Any] = {
+                "shading": "flat",
+                "cmap": heatmap_cmap or "turbo",
+            }
+            resolved_vmin = None if heatmap_vmin is None else float(heatmap_vmin)
+            resolved_vmax = None if heatmap_vmax is None else float(heatmap_vmax)
+            if heatmap_log_scale:
+                if resolved_vmin is not None and resolved_vmin <= 0.0:
+                    raise ValueError("Heatmap log scale requires a positive heatmap_vmin.")
+                if resolved_vmax is not None and resolved_vmax <= 0.0:
+                    raise ValueError("Heatmap log scale requires a positive heatmap_vmax.")
+                positive = heatmap_array[np.isfinite(heatmap_array) & (heatmap_array > 0.0)]
+                if positive.size == 0:
+                    raise ValueError(
+                        "Heatmap log scale requires at least one positive heatmap value."
+                    )
+                if resolved_vmin is None:
+                    resolved_vmin = float(np.min(positive))
+                if resolved_vmax is None:
+                    resolved_vmax = float(np.max(positive))
+                if resolved_vmax < resolved_vmin:
+                    raise ValueError("Heatmap log scale requires heatmap_vmax >= heatmap_vmin.")
+                mesh_kwargs["norm"] = LogNorm(vmin=resolved_vmin, vmax=resolved_vmax)
+                heatmap_array = np.ma.masked_less_equal(np.ma.masked_invalid(heatmap_array), 0.0)
+            else:
+                mesh_kwargs["vmin"] = resolved_vmin
+                mesh_kwargs["vmax"] = resolved_vmax
 
-        mesh = ax.pcolormesh(
-            np.asarray(x_edges, dtype=float),
-            np.asarray(y_edges, dtype=float),
-            heatmap_array.T,
-            **mesh_kwargs,
-        )
+            if preview_context() is not None:
+                from matplotlib.colors import Normalize
+                from .preview_data import raster_layer
 
-        colorbar = None
-        if heatmap_colorbar_enabled:
-            cb_kw: dict[str, Any] = {}
-            position = (
-                heatmap_colorbar_position
-                if heatmap_colorbar_position in {"right", "left", "top", "bottom"}
-                else "right"
-            )
-            cb_kw["location"] = position
-            if heatmap_colorbar_pad is not None:
-                cb_kw["pad"] = float(heatmap_colorbar_pad)
-            if heatmap_colorbar_shrink is not None:
-                cb_kw["shrink"] = float(heatmap_colorbar_shrink)
-            if heatmap_colorbar_aspect is not None:
-                cb_kw["aspect"] = float(heatmap_colorbar_aspect)
-            colorbar = fig.colorbar(
-                mesh,
-                ax=ax,
-                label=heatmap_colorbar_label,
-                **cb_kw,
-            )
-            cb_is_vertical = position in {"right", "left"}
-            if heatmap_colorbar_label_size is not None:
-                colorbar.set_label(
-                    colorbar.ax.get_ylabel() if cb_is_vertical else colorbar.ax.get_xlabel(),
-                    fontsize=heatmap_colorbar_label_size,
+                norm = mesh_kwargs.get("norm") or Normalize(resolved_vmin, resolved_vmax)
+                norm.autoscale_None(heatmap_array)
+                mesh = raster_layer(
+                    ax,
+                    {
+                        "values": heatmap_array,
+                        "x_edges": np.asarray(x_edges),
+                        "y_edges": np.asarray(y_edges),
+                        "preview_moments": preview_moments,
+                        "preview_density": preview_density,
+                        "mask_nonpositive": heatmap_log_scale,
+                    },
+                    cmap=mesh_kwargs["cmap"],
+                    norm=norm,
+                    alpha=None,
+                    zorder=1,
                 )
-            if heatmap_colorbar_tick_size is not None:
-                colorbar.ax.tick_params(labelsize=heatmap_colorbar_tick_size)
-            colorbar.ax.tick_params(colors=style.font_color)
-            label_axis = colorbar.ax.yaxis if cb_is_vertical else colorbar.ax.xaxis
-            label_axis.label.set_color(style.font_color)
+            else:
+                mesh = ax.pcolormesh(
+                    np.asarray(x_edges, dtype=float),
+                    np.asarray(y_edges, dtype=float),
+                    heatmap_array.T,
+                    **mesh_kwargs,
+                )
+
+            colorbar = None
+            if heatmap_colorbar_enabled:
+                cb_kw: dict[str, Any] = {}
+                position = (
+                    heatmap_colorbar_position
+                    if heatmap_colorbar_position in {"right", "left", "top", "bottom"}
+                    else "right"
+                )
+                cb_kw["location"] = position
+                if heatmap_colorbar_pad is not None:
+                    cb_kw["pad"] = float(heatmap_colorbar_pad)
+                if heatmap_colorbar_shrink is not None:
+                    cb_kw["shrink"] = float(heatmap_colorbar_shrink)
+                if heatmap_colorbar_aspect is not None:
+                    cb_kw["aspect"] = float(heatmap_colorbar_aspect)
+                colorbar = fig.colorbar(
+                    mesh,
+                    ax=ax,
+                    label=heatmap_colorbar_label,
+                    **cb_kw,
+                )
+                cb_is_vertical = position in {"right", "left"}
+                if heatmap_colorbar_label_size is not None:
+                    colorbar.set_label(
+                        colorbar.ax.get_ylabel() if cb_is_vertical else colorbar.ax.get_xlabel(),
+                        fontsize=heatmap_colorbar_label_size,
+                    )
+                if heatmap_colorbar_tick_size is not None:
+                    colorbar.ax.tick_params(labelsize=heatmap_colorbar_tick_size)
+                colorbar.ax.tick_params(colors=style.font_color)
+                label_axis = colorbar.ax.yaxis if cb_is_vertical else colorbar.ax.xaxis
+                label_axis.label.set_color(style.font_color)
 
         xlabel_kwargs: dict[str, Any] = {
             "fontsize": x_label_font_size or style.label_font_size,
@@ -3116,6 +3250,7 @@ def plot_heatmap_series(
             capture_state=capture_state,
             mesh=mesh,
             colorbar=colorbar,
+            legend_loc=legend_loc,
             extra_state=capture_state_extra,
             annotation_summaries=annotation_summaries,
         )
@@ -3130,6 +3265,32 @@ def plot_heatmap_series(
                 "y_label": ax.get_ylabel(),
                 "value_label": heatmap_colorbar_label or "",
             }
+            if heatmap_layers is not None:
+                capture_state["heatmap_layers"] = layer_states
+                capture_state["plotted_heatmaps"] = [
+                    {
+                        key: layer[key]
+                        for key in (
+                            "series_id",
+                            "series_label",
+                            "species",
+                            "x_edges",
+                            "y_edges",
+                            "values",
+                            "value_label",
+                            "normalization_divisor",
+                        )
+                    }
+                    for layer in layer_states.values()
+                ]
+                if len(layer_states) == 1:
+                    capture_state["plotted_heatmap"] = {
+                        **capture_state["plotted_heatmaps"][0],
+                        "x_label": ax.get_xlabel(),
+                        "y_label": ax.get_ylabel(),
+                    }
+                else:
+                    capture_state.pop("plotted_heatmap", None)
             capture_state.pop("plotted_xy_series", None)
 
         output_path = None
@@ -3242,9 +3403,11 @@ def plot_multi_line_series(
     savefig_kwargs: dict[str, Any] | None = None,
     suppress_output_log: bool = False,
     keep_figure_open: bool = False,
+    render_context: PreviewRenderContext | None = None,
 ) -> Path | None:
     """Plot multiple line series in a single axes using the shared LiNaK style."""
     from .gui_session import report_progress
+
     report_progress("Drawing plot")
     if not (len(x_series) == len(y_series) == len(labels)):
         raise ValueError("x_series, y_series, and labels must have equal lengths.")
@@ -3536,10 +3699,14 @@ def plot_multi_line_series(
     rc_context_args: dict[str, Any] = {"font.family": style.font_family, "text.parse_math": True}
     if matplotlib_rc is not None:
         rc_context_args.update(dict(matplotlib_rc))
-    with plt.rc_context(rc_context_args):
+    with (
+        plt.rc_context(rc_context_args),
+        preview_rendering(None if output is not None else render_context or preview_context()),
+    ):
         fig, ax = plt.subplots(figsize=style.figure_size, FigureClass=PlotFigure)
         register_cancel_cleanup(lambda: plt.close(fig))
         figure_alpha = _apply_figure_kwargs(fig, figure_kwargs)
+        apply_preview_geometry(fig)
         rendered_colors: list[str] = []
         rendered_markers: list[str] = []
         rendered_labels: list[str] = []
@@ -3597,7 +3764,7 @@ def plot_multi_line_series(
             )
             artist = None
             if line_visible:
-                (artist,) = ax.plot(x_values, y_values, **kwargs)
+                (artist,) = plot_line(ax, x_values, y_values, **kwargs)
                 series_artists[fit_key] = artist
                 legend_artist_order.append(artist)
                 rendered_colors.append(str(artist.get_color()))
@@ -3719,6 +3886,7 @@ def plot_multi_line_series(
                                 if interval_mode
                                 else y_values + error_values
                             )
+                            assert lower_bound is not None and upper_bound is not None
                             error_label = prepared_item.error_config.label_override or (
                                 f"{label}: {prepared_item.error_config.confidence:.0%} CI, {(prepared_item.uncertainty_details or {}).get('method', 'block bootstrap')}"
                                 if interval_mode
@@ -3913,7 +4081,8 @@ def plot_multi_line_series(
                             pass
                     elif artist is not None and artist.get_alpha() is not None:
                         fit_kwargs["alpha"] = float(artist.get_alpha())
-                    (fit_artist,) = ax.plot(
+                    (fit_artist,) = plot_line(
+                        ax,
                         np.asarray(fit_summary.get("x_fit", []), dtype=float),
                         np.asarray(fit_summary.get("y_fit", []), dtype=float),
                         **fit_kwargs,
@@ -3977,7 +4146,9 @@ def plot_multi_line_series(
                         cumulative_kwargs["alpha"] = float(cumulative_config.alpha)
                     elif artist is not None and artist.get_alpha() is not None:
                         cumulative_kwargs["alpha"] = float(artist.get_alpha())
-                    (cumulative_artist,) = ax.plot(cumulative_x, cumulative_y, **cumulative_kwargs)
+                    (cumulative_artist,) = plot_line(
+                        ax, cumulative_x, cumulative_y, **cumulative_kwargs
+                    )
                     legend_artist_order.append(cumulative_artist)
                     visible_x_series.append(np.asarray(cumulative_x, dtype=float))
                     visible_y_series.append(np.asarray(cumulative_y, dtype=float))

@@ -339,8 +339,6 @@ LiNaK uses the internal labels:
 - `upper_reference_quantile`
 - `lower_reference_quantile`
 
-instead of the older `rough_axis_quantile:q90` naming.
-
 ### Rough Confidence
 
 For each valid rough frame, LiNaK computes a confidence score in `[0, 1]`
@@ -526,16 +524,6 @@ trajectory file; explicit layouts and saved analysis outputs remain readable.
 Validation metadata records the classifier version, band width, thresholds,
 mean contacting populations, and persistence fractions. Logs distinguish these
 contact populations from whole-interface population imbalance.
-
-The historical contact benchmark measured cold and repeated detection. Its
-standalone runner was removed during cleanup.
-On the supplied 132-frame Pt110 Cs trajectory, the detector resolves single-top
-with mean top/bottom contact populations of 25.46/0. A Windows Python 3.12 run
-measured 0.510 s cold and 0.121 s median for three repeated detections, with
-95.7 MiB peak process memory. On the 8,010-frame Pt110 Na trajectory, the same
-run measured 27.81 s cold, 6.86 s repeated median, and 619 MiB peak process memory.
-These times exclude trajectory parsing; memory includes eager input frames and
-scientific imports. Repeated detection reuses exact molecular topology.
 
 ## Important Limitations
 

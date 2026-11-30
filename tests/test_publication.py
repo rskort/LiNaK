@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-from pathlib import Path
 import time
 
 from ase import Atoms
@@ -14,8 +13,6 @@ import h5py
 import pytest
 
 from linak import temporary_resources as resources
-from linak.gui.actions import ActionRegistry
-from linak.gui.model import ProjectItem
 from linak.trajectory.execution import ChunkedTrajectorySequence
 from linak.trajectory import io
 from linak.plot.settings_validation import validate_current_plot_settings
@@ -289,18 +286,6 @@ def test_indexed_trajectory_reads_only_requested_chunks_and_preserves_slice_orde
     )
     with pytest.raises(IndexError):
         sequence[10]
-
-
-def test_all_gui_setting_fields_have_valid_structure(tmp_path):
-    for action in ActionRegistry().actions:
-        for item_type in action.supported_input_types:
-            item = ProjectItem(
-                path=Path(tmp_path / "input.xyz"), item_type=item_type, origin="external"
-            )
-            for field in action.settings_schema(item):
-                assert isinstance(field.choices, tuple), (action.action_id, field.key)
-                assert isinstance(field.required, bool), (action.action_id, field.key)
-                assert isinstance(field.group, str), (action.action_id, field.key)
 
 
 def test_default_palette_accepts_rgb_cycle():

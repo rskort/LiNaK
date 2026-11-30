@@ -168,9 +168,9 @@ def test_source_and_aligned_cache_reuse_are_independent_of_display_settings(tmp_
             interface_alignments=settings,
         )
         assert result.alignments == reference.alignments
-    # Ordinary Python profiles intentionally remain mutable and uncached.
+    # Explicit materialization remains uncached for ordinary mutable profiles.
     with pytest.raises(pytest.fail.Exception, match="cached registration rebuilt"):
-        spatial_orientation_map([profile], interface_alignments=settings)
+        aligned_orientation_profile(profile, ("x", "y"), interface_alignments=settings)
     monkeypatch.setattr(density, "align_density_grid", real_remap)
     changed = spatial_orientation_map(
         [loaded], interface_alignments=_setting(profile, translation=(0.13, 0.2))
@@ -364,7 +364,7 @@ def test_gui_edits_reuse_data_and_registration_and_notice_changed_secondary_sour
 
         original = preview()
         counts = len(loads), len(remaps), len(fits)
-        assert counts[1:] == (2, 2)
+        assert counts[1:] == (0, 2)
         import h5py
 
         # Guard actual file opens, including metadata and lazy substrate snapshots.
@@ -392,7 +392,7 @@ def test_gui_edits_reuse_data_and_registration_and_notice_changed_secondary_sour
         assert not np.allclose(new, original, equal_nan=True)
         assert len(loads) == counts[0] + 1
         assert loads[-1] == str(paths[1])
-        assert len(remaps) == counts[1] + 1
+        assert len(remaps) == 0
         assert len(fits) == counts[2] + 1
         checked.append(True)
 

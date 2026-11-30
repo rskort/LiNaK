@@ -1,13 +1,10 @@
 import pytest
 
 from linak.analysis.output_naming import append_hdf5_name_suffix, numbered_hdf5_path
-from linak.analysis.potential import _fallback_csv_path
 from linak.analysis.rdf import _resolve_non_overwriting_rdf_output_path
 from linak.cli import _unique_path_with_numeric_suffix as cli_unique_path
 from linak.cli import _default_pbc_output_path
 from linak.conversion import _unique_path_with_numeric_suffix as conversion_unique_path
-from linak.gui.actions import _unique_path as gui_unique_path
-from linak.gui.defaults import _unique_name as gui_default_unique_path
 from linak.out_h5 import unique_out_h5_output_path
 from linak.storage import compress
 
@@ -43,11 +40,8 @@ def test_numbering_preserves_everything_from_first_dot(tmp_path, name, expected)
     [
         cli_unique_path,
         conversion_unique_path,
-        gui_unique_path,
-        gui_default_unique_path,
         unique_out_h5_output_path,
         _resolve_non_overwriting_rdf_output_path,
-        _fallback_csv_path,
     ],
 )
 def test_all_output_resolvers_preserve_full_extension_and_skip_occupied_names(tmp_path, resolver):

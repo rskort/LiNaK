@@ -1,6 +1,7 @@
 # Opening results in Studio
 
-`linak plot file.orientation.h5` opens the Studio window first. The same
+`linak` opens the Studio start screen. `linak plot file.orientation.h5` opens
+the same application with a result tab. The same
 workflow applies to density, position, RDF, coordination, potential, and
 temperature, including multi-file sessions opened with `--files`.
 
@@ -16,8 +17,8 @@ ready, and the selected plot is then rendered in the background. Only one initia
 preview is calculated.
 
 You can cancel preparation or close the window while loading. Preparation
-errors appear in the window with **Retry**, **Details**, and **Close**. Closing
-before the results are ready does not prompt to save plot settings. Cancelled
+errors appear in the window with **Retry**, **Details**, and **Close**. Closing a tab
+before its results are ready does not prompt to save plot settings. Cancelled
 attempts discard their own temporary combined results and preserve input files.
 
 Source catalogs read metadata and, where necessary, atom identities. Numerical
@@ -35,14 +36,3 @@ separate GUI imports, preparation, first paint, control construction, data
 loading, and preview rendering. Window opening and preview completion are
 different measurements; a visible window does not mean a large map has finished
 loading.
-
-Developers can measure fresh-process and warm startup, including the first
-canvas draw, without saving settings or modifying a single input file:
-
-```console
-python -m benchmarks.measure_studio_startup path/to/file.orientation.h5 --repeats 3
-```
-
-This benchmark uses Qt's offscreen platform. It reports imports, first paint,
-and first preview separately; desktop timing can vary with the operating
-system, fonts, file size, and selected view.

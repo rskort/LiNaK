@@ -146,6 +146,10 @@ def _lateral_ids(flat, shape, axes):
 
 
 def _reindex(flat, old_shape, new_shape, offsets):
+    # Sparse files store uint64 indices. Mixing them with signed offsets
+    # promotes the arithmetic to float64, losing precision and failing the
+    # integer accumulator below. Registration uses signed integer indices.
+    flat = np.asarray(flat, dtype=np.int64)
     if old_shape == new_shape and not np.any(offsets):
         return flat.copy()
     result = np.zeros(len(flat), dtype=np.int64)

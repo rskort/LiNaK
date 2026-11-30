@@ -205,7 +205,9 @@ def test_distribution_plot_labels_contract_and_export(tmp_path):
 def test_studio_prevents_invalid_nearest_axes_and_reopens_settings(monkeypatch, tmp_path):
     pytest.importorskip("PySide6")
     from PySide6.QtWidgets import QApplication
+    from linak.gui.application import StudioWindow
     from linak.plot.data_contract import PLOT_VIEW_2D_HEATMAP
+    from tests.test_studio_application import ready, wait_for
 
     app = QApplication.instance() or QApplication([])
     source = density.save_density_profiles(profiles(), tmp_path / "gui.density.h5")
@@ -213,11 +215,16 @@ def test_studio_prevents_invalid_nearest_axes_and_reopens_settings(monkeypatch, 
 
     def inspect(application):
         application.processEvents()
-        window = next(
+        studio = next(
             w
             for w in application.topLevelWidgets()
-            if hasattr(w, "density_quantity") and w.isVisible()
+            if isinstance(w, StudioWindow) and w.isVisible()
         )
+        wait_for(
+            application,
+            lambda: studio.current_panel() is not None and ready(studio.current_panel()),
+        )
+        window = studio.current_panel()
         try:
             window._preview_timer.stop()
             monkeypatch.setattr(window, "_schedule_preview_update", lambda *a, **k: None)
@@ -257,7 +264,8 @@ def test_studio_prevents_invalid_nearest_axes_and_reopens_settings(monkeypatch, 
             checked.append(True)
         finally:
             window._saved_signature = window._signature(window._collect_settings())
-            window.close()
+            studio._remove_panel(window)
+            studio.close()
             application.processEvents()
         return 0
 

@@ -87,7 +87,9 @@ def test_surface_representation_selector_uses_public_view_names() -> None:
         "folded": "Combined interfaces (folded mean)",
         "all": "Compare interface curves",
     }
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
     assert 'f"Positive-axis interface (+{axis})"' in source
     assert 'f"Negative-axis interface (−{axis})"' in source
     assert 'settings["interface_view"] = self._selected_interface_view()' in source
@@ -103,7 +105,9 @@ def test_surface_representation_selector_uses_public_view_names() -> None:
 
 
 def test_density_ranges_use_blank_full_range_and_preview_requests_are_deduplicated() -> None:
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert 'lower_widget.setText("" if lower is None else str(lower))' in source
     assert 'upper_widget.setText("" if upper is None else str(upper))' in source
@@ -169,7 +173,9 @@ def test_public_heatmap_support_requires_real_heatmap_contract():
 
 
 def test_position_and_coordination_view_selectors_use_public_heatmap_support():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "def _position_supported_view_type_ids(self) -> list[str]:" in source
     assert "if _contract_has_public_heatmap_view(contract):" in source
@@ -200,26 +206,32 @@ def test_preview_button_enabled_only_when_manual_and_not_loading():
 
 
 def test_all_plot_gui_tooltip_ids_have_registered_messages():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
     used_tooltip_ids = set(re.findall(r'tooltip_id="([^"]+)"', source))
     assert sorted(used_tooltip_ids - set(_TOOLTIPS)) == []
 
 
-def test_plot_settings_panel_opens_maximized_by_default():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+def test_studio_opens_maximized_by_default():
+    source = (Path(__file__).resolve().parents[1] / "src/linak/gui/application.py").read_text(
+        encoding="utf-8"
+    )
 
-    assert "window.showMaximized()" in source
+    assert "self.showMaximized()" in source
 
 
 def test_plot_settings_panel_keeps_undo_redo_history_code_hidden_in_header():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert 'self._undo_button = QPushButton("Undo")' in source
     assert "self._undo_button.clicked.connect(self._handle_undo)" in source
     assert 'self._register_tooltip(self._undo_button, "profiles.undo")' in source
     assert "self._undo_button.setVisible(False)" in source
-    assert "self._undo_stack: list[dict[str, Any]] = []" in source
-    assert "self._redo_stack: list[dict[str, Any]] = []" in source
+    assert "self._undo_stack: list[SettingsEdit] = []" in source
+    assert "self._redo_stack: list[SettingsEdit] = []" in source
     assert 'self._redo_button = QPushButton("Redo")' in source
     assert "self._redo_button.clicked.connect(self._handle_redo)" in source
     assert 'self._register_tooltip(self._redo_button, "profiles.redo")' in source
@@ -236,7 +248,9 @@ def test_plot_settings_panel_keeps_undo_redo_history_code_hidden_in_header():
 
 
 def test_plot_settings_panel_imports_qshortcut_from_qtgui():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     qtgui_block_start = source.index("from PySide6.QtGui")
     qtwidgets_block_start = source.index("from PySide6.QtWidgets")
@@ -247,7 +261,9 @@ def test_plot_settings_panel_imports_qshortcut_from_qtgui():
 
 
 def test_density_view_type_fallback_is_line_only_without_heatmap_sources():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "density_view_type_labels = (" in source
     assert "_DENSITY_VIEW_TYPE_LABEL_BY_ID[PLOT_VIEW_1D_LINE]" in source
@@ -255,7 +271,9 @@ def test_density_view_type_fallback_is_line_only_without_heatmap_sources():
 
 
 def test_density_gui_applies_metadata_bin_width_defaults_to_controls():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "def _density_default_bin_width(self, role: str)" in source
     assert "def _apply_density_default_bin_width_texts(self) -> None:" in source
@@ -274,7 +292,9 @@ def test_density_gui_applies_metadata_bin_width_defaults_to_controls():
 
 
 def test_plot_settings_panel_event_filter_uses_qt_modifier_flags_directly():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     event_filter_index = source.rindex("def eventFilter(self, watched: Any, event: Any) -> bool:")
     event_filter_end = source.index("\n        def resizeEvent(", event_filter_index)
@@ -287,7 +307,9 @@ def test_plot_settings_panel_event_filter_uses_qt_modifier_flags_directly():
 
 
 def test_plot_settings_panel_no_longer_discovers_undo_history_during_shell_refresh():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     refresh_shell_state_index = source.index("def _refresh_shell_state(self) -> None:")
     update_header_state_index = source.index(
@@ -301,7 +323,9 @@ def test_plot_settings_panel_no_longer_discovers_undo_history_during_shell_refre
 
 
 def test_plot_settings_panel_populate_resets_all_parallel_series_style_arrays():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "self._series_fit_color_data = []" in source
     assert "self._series_fit_alpha_data = []" in source
@@ -322,13 +346,17 @@ def test_plot_settings_panel_populate_resets_all_parallel_series_style_arrays():
 
 
 def test_plot_settings_panel_uses_item_chooser_for_multi_profile_hdf5_import():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "QInputDialog.getItem(" in source
 
 
 def test_plot_settings_panel_edits_error_bars_on_base_series_and_keeps_min_bin_points():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert '"error::' not in source
     assert '"Color"' in source
@@ -337,7 +365,9 @@ def test_plot_settings_panel_edits_error_bars_on_base_series_and_keeps_min_bin_p
 
 
 def test_plot_settings_panel_includes_layers_page_with_annotations_and_payload():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert '_register_workspace_page("Layers"' in source
     assert "_build_layers_page" in source
@@ -442,7 +472,9 @@ def test_inferred_available_error_stats_follow_current_series_mode():
 
 
 def test_plot_settings_panel_shows_error_provenance_explanation_text():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert 'self._series_error_explanation = QLabel("")' in source
     assert "What it shows:" in source
@@ -450,7 +482,9 @@ def test_plot_settings_panel_shows_error_provenance_explanation_text():
 
 
 def test_plot_settings_panel_includes_cumulative_controls_without_groups():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert '"Duplicate"' in source
     assert '"Add Group"' not in source
@@ -463,7 +497,9 @@ def test_plot_settings_panel_includes_cumulative_controls_without_groups():
 
 
 def test_plot_settings_panel_duplicates_profiles_without_reload_or_preview():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
     assert "on_duplicate_profile: Callable[[str, str], str] | None = None" in source
     handler_match = re.search(
         r"def _handle_duplicate_profile\(self\) -> None:(.*?)"
@@ -483,7 +519,9 @@ def test_plot_settings_panel_duplicates_profiles_without_reload_or_preview():
 
 
 def test_plot_settings_panel_exports_save_active_profile_settings_first():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "def _save_current_profile_for_export(self, settings: dict[str, Any]) -> None:" in source
     assert "on_save(self._current_profile_name, settings)" in source
@@ -516,7 +554,9 @@ def test_plot_settings_panel_exports_save_active_profile_settings_first():
 
 
 def test_plot_settings_panel_wraps_matplotlib_save_with_linak_export():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "class _LiNaKNavigationToolbar(NavigationToolbar2QT)" in source
     toolbar_start = source.index("class _LiNaKNavigationToolbar(NavigationToolbar2QT)")
@@ -534,7 +574,9 @@ def test_plot_settings_panel_wraps_matplotlib_save_with_linak_export():
 
 
 def test_plot_settings_panel_hides_inactive_optional_layer_details():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "self._series_error_detail_rows" in source
     assert "self._set_rows_visible(self._series_error_detail_rows, error_active)" in source
@@ -550,7 +592,9 @@ def test_plot_settings_panel_hides_inactive_optional_layer_details():
 
 
 def test_plot_settings_panel_uses_reusable_collapsible_sections_with_session_state():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "class _CollapsibleSection(QFrame):" in source
     assert "QPropertyAnimation" in source
@@ -568,7 +612,9 @@ def test_plot_settings_panel_uses_reusable_collapsible_sections_with_session_sta
 
 
 def test_plot_settings_panel_styles_message_boxes_and_dialog_buttons():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert 'f"QMessageBox {{' in source
     assert 'f"QMessageBox QLabel {{' in source
@@ -578,7 +624,9 @@ def test_plot_settings_panel_styles_message_boxes_and_dialog_buttons():
 
 
 def test_plot_settings_panel_blocks_series_and_annotation_sync_during_initial_populate():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "_previous_series_syncing = self._series_syncing" in source
     assert "_previous_annotation_syncing = self._annotation_syncing" in source
@@ -588,7 +636,9 @@ def test_plot_settings_panel_blocks_series_and_annotation_sync_during_initial_po
 
 
 def test_plot_settings_panel_maps_collapsible_section_ids_for_layers_and_figure():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     for token in (
         'section_id="layers.visibility"',
@@ -619,7 +669,9 @@ def test_plot_settings_panel_maps_collapsible_section_ids_for_layers_and_figure(
 
 
 def test_plot_settings_panel_keeps_group_normalization_live_and_editable():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert '"Copied normalization settings to all layers."' in source
     assert "grouped series aggregate already-transformed member series" not in source
@@ -629,7 +681,9 @@ def test_plot_settings_panel_keeps_group_normalization_live_and_editable():
 
 
 def test_plot_settings_panel_can_copy_none_normalization_to_all_layers():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert 'if mode == "none":\n                value = ""\n                x_ref = ""' in source
     assert "widget.setVisible(normalization_actions_visible)" in source
@@ -650,7 +704,9 @@ def test_plot_settings_panel_can_copy_none_normalization_to_all_layers():
 
 
 def test_plot_settings_panel_hides_inactive_figure_data_and_annotation_details():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "self._title_detail_widgets" in source
     assert "widget.setVisible(title_enabled)" in source
@@ -677,7 +733,9 @@ def test_plot_settings_panel_hides_inactive_figure_data_and_annotation_details()
 
 
 def test_plot_settings_panel_keeps_x_y_label_font_sizes_independent():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert '(self.x_label_font, "x_label_font_size")' in source
     assert '(self.y_label_font, "y_label_font_size")' in source
@@ -688,8 +746,12 @@ def test_plot_settings_panel_keeps_x_y_label_font_sizes_independent():
 
 
 def test_plot_settings_panel_uses_shared_light_colors():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
-    colors = Path("src/linak/gui/styles.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
+    colors = (Path(__file__).resolve().parents[1] / "src/linak/gui/styles.py").read_text(
+        encoding="utf-8"
+    )
 
     assert '"series_row_selected_bg"' in colors
     assert '"series_row_selected_border"' in colors
@@ -717,7 +779,9 @@ def test_plot_settings_panel_uses_shared_light_colors():
 
 
 def test_plot_settings_panel_rebuilds_series_list_with_safe_widget_detach():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "def _clear_series_list_widget_items(self) -> None:" in source
     assert "self.series_list.clear()" in source
@@ -734,7 +798,9 @@ def test_plot_settings_panel_rebuilds_series_list_with_safe_widget_detach():
 
 
 def test_plot_settings_panel_generated_copies_start_with_independent_derivations():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     clone_start = source.index("def _clone_series_at_index(self, index: int) -> None:")
     clone_end = source.index("def _duplicate_selected_series", clone_start)
@@ -772,9 +838,11 @@ def test_plot_settings_panel_generated_copies_start_with_independent_derivations
 
 
 def test_plot_settings_panel_saves_derivations_per_layer_override():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
-    save_start = source.index("series_overrides: dict[str, dict[str, Any]] = {}")
+    save_start = source.index("def _collect_layer_override(")
     save_end = source.index('"series_overrides": series_overrides or None', save_start)
     save_body = source[save_start:save_end]
 
@@ -782,14 +850,16 @@ def test_plot_settings_panel_saves_derivations_per_layer_override():
     assert 'entry["fit"] = fit_config_payload' in save_body
     assert 'entry["cumulative"] = cumulative_payload' in save_body
     assert 'entry["integration"] = integration_payload' in save_body
-    assert "series_overrides[series_id] = entry" in save_body
+    assert "entry = self._collect_layer_override(index)" in save_body
     assert 'settings_out["fit"]' not in save_body
     assert 'settings_out["cumulative"]' not in save_body
     assert 'settings_out["integration"]' not in save_body
 
 
 def test_plot_settings_panel_centralizes_parallel_series_state_management():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "def _series_state_attr_names(self) -> tuple[str, ...]:" in source
     assert "def _iter_series_state_lists(self) -> list[tuple[str, list[Any]]]:" in source
@@ -800,7 +870,9 @@ def test_plot_settings_panel_centralizes_parallel_series_state_management():
 
 
 def test_plot_settings_panel_has_selected_layer_identity_card_and_generated_delete():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert 'self._selected_layer_card.setObjectName("selectedLayerCard")' in source
     assert 'self._selected_layer_title = QLabel("No layer selected")' in source
@@ -815,7 +887,9 @@ def test_plot_settings_panel_has_selected_layer_identity_card_and_generated_dele
 
 
 def test_plot_settings_panel_keeps_base_series_checkbox_enabled_when_row_is_off():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
     start = source.index("        def mousePressEvent(", source.index("class _SeriesListView"))
     end = source.index("        def mouseReleaseEvent(", start)
     toggle_body = source[start:end]
@@ -826,10 +900,15 @@ def test_plot_settings_panel_keeps_base_series_checkbox_enabled_when_row_is_off(
 
 
 def test_plot_settings_panel_keeps_base_row_toggle_logic_outside_cumulative_branch():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert 'elif row_kind == "cumulative":' in source
-    assert "else:\n                if checked and self._is_orientation_heatmap_mode():" in source
+    assert (
+        "else:\n                if self._is_orientation_heatmap_mode():\n                    checked = True"
+        in source
+    )
     assert "self._series_enabled_data[index] = checked" in source
     row_toggle_start = source.index("def _handle_series_row_widget_toggle")
     row_toggle_end = source.index("def _move_series_by_delta", row_toggle_start)
@@ -840,7 +919,9 @@ def test_plot_settings_panel_keeps_base_row_toggle_logic_outside_cumulative_bran
 
 
 def test_plot_settings_panel_busts_preview_pixmap_cache_before_reload():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "QPixmapCache," in source
     assert "QPixmapCache.remove(str(self._preview_image_path))" in source
@@ -849,7 +930,9 @@ def test_plot_settings_panel_busts_preview_pixmap_cache_before_reload():
 
 
 def test_plot_settings_panel_composites_preview_transparency_on_light_matte():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "def _preview_transparency_matte_colors(self) -> tuple[QColor, QColor]:" in source
     assert 'return QColor("#f4f7fb"), QColor("#dce4ee")' in source
@@ -863,7 +946,9 @@ def test_plot_settings_panel_composites_preview_transparency_on_light_matte():
 
 
 def test_plot_settings_panel_runs_preview_in_background_worker():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "class _PreviewWorkerBridge(QObject):" in source
     assert "finished = Signal(int, object)" in source
@@ -872,13 +957,15 @@ def test_plot_settings_panel_runs_preview_in_background_worker():
     assert "threading.Thread(" in source
     assert "target=self._preview_worker_loop" in source
     assert "def _preview_worker_loop(self) -> None:" in source
-    assert "self._preview_worker_queue.put((generation, deepcopy(settings), image_path))" in source
+    assert "self._preview_worker_queue.put((generation, request, image_path))" in source
     assert "daemon=True" in source
     assert "configure_matplotlib_backend(interactive=False)" in source
 
 
 def test_plot_settings_panel_prefers_embedded_matplotlib_canvas_for_preview():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "on_preview_figure:" in source
     assert "FigureCanvasQTAgg as FigureCanvas" in source
@@ -896,7 +983,9 @@ def test_plot_settings_panel_prefers_embedded_matplotlib_canvas_for_preview():
 
 
 def test_plot_settings_panel_sizes_interactive_canvas_from_export_aspect_ratio():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "self._preview_canvas_scroll: QScrollArea | None = None" in source
     assert "canvas_scroll = QScrollArea(self._preview_canvas_container)" in source
@@ -921,7 +1010,9 @@ def test_plot_settings_panel_sizes_interactive_canvas_from_export_aspect_ratio()
 
 
 def test_plot_settings_panel_updates_canvas_figure_controls_and_keeps_export_dpi_state():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     start = source.index("def _apply_canvas_style_fields_to_canvas(self) -> bool:")
     end = source.index("def _apply_series_artist_updates_to_canvas", start)
@@ -947,7 +1038,9 @@ def test_plot_settings_panel_updates_canvas_figure_controls_and_keeps_export_dpi
 
 
 def test_plot_settings_panel_syncs_canvas_axis_limits_without_preview_rerender():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert 'primary_ax.callbacks.connect(\n                    "xlim_changed"' in source
     assert 'primary_ax.callbacks.connect(\n                    "ylim_changed"' in source
@@ -965,7 +1058,9 @@ def test_plot_settings_panel_syncs_canvas_axis_limits_without_preview_rerender()
 
 
 def test_plot_settings_panel_updates_canvas_text_without_worker_rerender():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "def _apply_text_fields_to_canvas(self) -> bool:" in source
     assert "ax.set_title(title, **title_kwargs)" in source
@@ -989,7 +1084,9 @@ def test_plot_settings_panel_updates_canvas_text_without_worker_rerender():
 
 
 def test_plot_settings_panel_updates_canvas_axes_style_without_worker_rerender():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "def _apply_axis_style_fields_to_canvas(self) -> bool:" in source
     assert "ax.get_xscale()," in source
@@ -1008,7 +1105,9 @@ def test_plot_settings_panel_updates_canvas_axes_style_without_worker_rerender()
 
 
 def test_plot_settings_panel_updates_heatmap_style_without_worker_rerender():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "def _apply_heatmap_style_fields_to_canvas(self) -> bool:" in source
     assert "mesh.set_cmap(cmap)" in source
@@ -1025,7 +1124,9 @@ def test_plot_settings_panel_updates_heatmap_style_without_worker_rerender():
 
 
 def test_plot_settings_panel_updates_line_style_without_worker_rerender():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "def _apply_line_style_fields_to_canvas(self) -> bool:" in source
     assert "return self._apply_series_artist_updates_to_canvas()" in source
@@ -1040,7 +1141,9 @@ def test_plot_settings_panel_updates_line_style_without_worker_rerender():
 
 
 def test_plot_settings_panel_uses_sender_aware_preview_debounce():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "def _preview_debounce_ms_for_sender(self, sender: object | None) -> int:" in source
     debounce_start = source.index(
@@ -1065,7 +1168,9 @@ def test_plot_settings_panel_uses_sender_aware_preview_debounce():
 
 
 def test_plot_settings_panel_derived_editor_changes_force_full_preview_render():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert (
         "def _fit_preview_requires_full_render_sender(self, sender: object | None) -> bool:"
@@ -1109,7 +1214,9 @@ def test_plot_settings_panel_derived_editor_changes_force_full_preview_render():
 
 
 def test_plot_settings_panel_updates_series_artists_without_worker_rerender():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
     source = ast.unparse(ast.parse(source)).replace("'", '"')
 
     assert "def _apply_series_artist_updates_to_canvas(self) -> bool:" in source
@@ -1119,7 +1226,11 @@ def test_plot_settings_panel_updates_series_artists_without_worker_rerender():
     method = next(
         node
         for node in ast.walk(
-            ast.parse(Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8"))
+            ast.parse(
+                (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+                    encoding="utf-8"
+                )
+            )
         )
         if isinstance(node, ast.FunctionDef)
         and node.name == "_schedule_or_apply_series_preview_update"
@@ -1132,7 +1243,9 @@ def test_plot_settings_panel_updates_series_artists_without_worker_rerender():
 
 
 def test_plot_settings_panel_reset_view_controls_target_canvas_axes():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert 'self.actual_size_button = QPushButton("Reset View")' in source
     fit_start = source.index("def _handle_fit_preview(self) -> None:")
@@ -1147,7 +1260,9 @@ def test_plot_settings_panel_reset_view_controls_target_canvas_axes():
 
 
 def test_plot_settings_panel_series_list_uses_model_delegate_not_row_widgets():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "QAbstractListModel" in source
     assert "QStyledItemDelegate" in source
@@ -1166,7 +1281,9 @@ def test_plot_settings_panel_series_list_uses_model_delegate_not_row_widgets():
 
 
 def test_density_heatmap_layers_show_source_controls_only():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     plot_family_start = source.index("def _current_plot_family(self) -> str:")
     plot_family_end = source.index("def _current_layer_kind", plot_family_start)
@@ -1201,7 +1318,9 @@ def test_density_heatmap_layers_show_source_controls_only():
 
 
 def test_density_2d_data_export_summary_uses_real_axis_widgets():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     summary_start = source.index("def _update_data_export_summary(self) -> None:")
     summary_end = source.index("def _build_data_tab", summary_start)
@@ -1213,7 +1332,9 @@ def test_density_2d_data_export_summary_uses_real_axis_widgets():
 
 
 def test_density_view_type_switch_snapshots_and_restores_view_state():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
     source = ast.unparse(ast.parse(source)).replace("'", '"')
 
     assert "self._density_active_view_type = PLOT_VIEW_1D_LINE" in source
@@ -1247,7 +1368,9 @@ def test_density_view_type_switch_snapshots_and_restores_view_state():
 
 
 def test_plot_settings_panel_resets_mapping_view_state_caches_on_settings_load():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     populate_start = source.index("def _populate(self, settings: dict[str, Any]) -> None:")
     populate_end = source.index(
@@ -1320,7 +1443,9 @@ def test_density_view_state_persistence_keeps_1d_and_2d_settings_separate():
 
 
 def test_position_view_type_switch_snapshots_and_restores_view_state():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
     source = ast.unparse(ast.parse(source)).replace("'", '"')
 
     assert "self._position_active_view_type = PLOT_VIEW_1D_LINE" in source
@@ -1403,7 +1528,9 @@ def test_position_view_state_persistence_keeps_1d_and_2d_settings_separate():
 
 
 def test_position_mapping_summary_does_not_expose_backend_terms():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
     update_start = source.index("def _update_position_contract_summary(self) -> None:")
     update_end = source.index("def _fit_supported_for_current_view", update_start)
     update_body = source[update_start:update_end]
@@ -1415,7 +1542,9 @@ def test_position_mapping_summary_does_not_expose_backend_terms():
 
 
 def test_orientation_view_type_switch_snapshots_and_restores_view_state():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
     source = ast.unparse(ast.parse(source)).replace("'", '"')
 
     assert "self._orientation_active_view_type = PLOT_VIEW_1D_LINE" in source
@@ -1502,7 +1631,9 @@ def test_orientation_view_state_persistence_keeps_1d_and_2d_settings_separate():
 
 
 def test_orientation_gui_uses_stored_distribution_heatmap_for_normal_2d_view():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     default_start = source.index("def _default_orientation_view_state")
     default_end = source.index("def _snapshot_orientation_view_state", default_start)
@@ -1530,7 +1661,9 @@ def test_orientation_gui_uses_stored_distribution_heatmap_for_normal_2d_view():
 
 
 def test_orientation_gui_keeps_density_lines_on_stored_distance_profiles():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     collect_start = source.index("def _collect_settings(self) -> dict[str, Any]:")
     collect_end = source.index("def _report_error", collect_start)
@@ -1548,7 +1681,9 @@ def test_orientation_gui_keeps_density_lines_on_stored_distance_profiles():
 
 
 def test_density_figure_controls_follow_line_or_heatmap_family():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     dataclass_start = source.index("class _FigureInspectorCapabilities:")
     dataclass_end = source.index("def _plot_family_for_view", dataclass_start)
@@ -1634,7 +1769,9 @@ def test_density_heatmap_annotations_render_text_line_and_arrow(tmp_path):
 
 
 def test_plot_settings_panel_keeps_latest_preview_request():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "self._preview_generation = 0" in source
     assert "self._active_preview_generation: int | None = None" in source
@@ -1646,7 +1783,8 @@ def test_plot_settings_panel_keeps_latest_preview_request():
     assert "def _preview_worker_result_is_stale(self, generation: int) -> bool:" in source
     assert "if self._preview_worker_result_is_stale(generation):" in source
     worker_functions = [
-        node for node in ast.walk(ast.parse(source))
+        node
+        for node in ast.walk(ast.parse(source))
         if isinstance(node, ast.FunctionDef)
         and node.name in {"_preview_worker_loop", "_run_preview_worker"}
     ]
@@ -1659,7 +1797,9 @@ def test_plot_settings_panel_keeps_latest_preview_request():
 
 
 def test_plot_settings_panel_preview_loading_only_disables_export_actions():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     start = source.index("def _set_preview_loading(self, active: bool) -> None:")
     end = source.index("def _new_preview_image_path(self) -> Path:", start)
@@ -1672,7 +1812,9 @@ def test_plot_settings_panel_preview_loading_only_disables_export_actions():
 
 
 def test_plot_settings_panel_uses_task_first_workspace_pages():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     profiles_index = source.index('_register_workspace_page("Profiles"')
     data_index = source.index('_register_workspace_page("Data"')
@@ -1687,7 +1829,9 @@ def test_plot_settings_panel_uses_task_first_workspace_pages():
 
 
 def test_plot_settings_panel_flattens_figure_controls_into_one_scroll_page():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert 'QGroupBox("Canvas and Typography")' in source
     assert 'QGroupBox("Lines and Markers")' in source
@@ -1703,7 +1847,9 @@ def test_plot_settings_panel_flattens_figure_controls_into_one_scroll_page():
 
 
 def test_plot_settings_panel_includes_integration_controls_and_summary():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "self.integration_mode = self._combo(_TOGGLE_MODES)" in source
     assert "self.integration_source = self._combo(_INTEGRATION_SOURCES)" in source
@@ -1730,7 +1876,9 @@ def test_plot_settings_panel_includes_integration_controls_and_summary():
 
 
 def test_plot_settings_panel_builds_fit_for_every_1d_line_analysis():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     fit_supported_start = source.index("def _fit_supported_for_current_view(self) -> bool:")
     fit_supported_end = source.index("def _error_supported_for_current_view", fit_supported_start)
@@ -1757,7 +1905,9 @@ def test_plot_settings_panel_builds_fit_for_every_1d_line_analysis():
 
 
 def test_data_workspace_does_not_show_source_or_summary_sections():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert 'QGroupBox("Source")' not in source
     assert 'QGroupBox("Summary")' not in source
@@ -1766,7 +1916,9 @@ def test_data_workspace_does_not_show_source_or_summary_sections():
 
 
 def test_plot_settings_panel_starts_fit_editor_in_off_mode_before_saved_state_load():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     fit_combo_index = source.index("self._series_fit_mode = self._combo(_TOGGLE_MODES)")
     fit_off_index = source.index('self._set_combo_value(self._series_fit_mode, "off")')
@@ -1778,7 +1930,9 @@ def test_plot_settings_panel_starts_fit_editor_in_off_mode_before_saved_state_lo
 
 
 def test_plot_settings_panel_derives_fit_range_from_min_max_fields():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "_FIT_RANGE_MODES" not in source
     assert "self._series_fit_range_mode =" not in source
@@ -1788,12 +1942,14 @@ def test_plot_settings_panel_derives_fit_range_from_min_max_fields():
     assert 'self._series_fit_x_max = self._line("Auto: full range")' in source
     assert "(fit_form, self._series_fit_x_min)" in source
     assert "(fit_form, self._series_fit_x_max)" in source
-    assert '"manual"\n                    if fit_x_min_value is not None' in source
-    assert 'or fit_x_max_value is not None\n                    else "visible"' in source
+    assert "if fit_x_min_value is not None" in source
+    assert 'else "visible"' in source
 
 
 def test_plot_settings_panel_nests_fit_style_overrides_inside_fit_payload():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert 'fit_config_payload["fit_color"] = fit_color_out' in source
     assert 'fit_config_payload["fit_alpha"] = fit_alpha_out' in source
@@ -1806,7 +1962,9 @@ def test_plot_settings_panel_nests_fit_style_overrides_inside_fit_payload():
 
 
 def test_plot_settings_panel_nests_tick_sections_inside_axis_sections_and_keeps_annotation_list_open():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     x_axis_form_index = source.index("x_axis_layout.addLayout(x_axis_form)")
     x_ticks_group_index = source.index("self._x_ticks_group = self._make_collapsible_section(")
@@ -1827,7 +1985,9 @@ def test_plot_settings_panel_nests_tick_sections_inside_axis_sections_and_keeps_
 
 
 def test_plot_settings_panel_uses_shared_non_editable_marker_dropdowns():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "_MARKER_TYPES = (" in source
     assert "self.marker_type = self._combo(_MARKER_TYPES)" in source
@@ -1840,7 +2000,9 @@ def test_plot_settings_panel_uses_shared_non_editable_marker_dropdowns():
 
 
 def test_plot_settings_panel_moves_export_out_of_preview_toolbar():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert 'transparent_label = QLabel("Transparent save")' not in source
     assert "self.transparent_mode" not in source
@@ -1863,7 +2025,9 @@ def test_plot_settings_panel_moves_export_out_of_preview_toolbar():
 
 
 def test_plot_settings_panel_wires_export_data_section_and_dialog():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert (
         "on_save_data: Callable[[dict[str, Any], str], str | tuple[str, dict[str, Any]]] | None = None"
@@ -1894,7 +2058,9 @@ def test_plot_settings_panel_wires_export_data_section_and_dialog():
 
 
 def test_plot_settings_panel_supports_detachable_preview_window():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "class _PreviewPane(QFrame)" in source
     assert "class _DetachedPreviewWindow(QMainWindow)" in source
@@ -1919,7 +2085,9 @@ def test_plot_settings_panel_supports_detachable_preview_window():
 
 
 def test_plot_settings_panel_fits_interactive_canvas_to_preview_viewport_aspect_ratio():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     resize_start = source.index("def _resize_preview_canvas_to_figure(self) -> None:")
     resize_end = source.index("def _apply_canvas_style_fields_to_canvas", resize_start)
@@ -1945,7 +2113,9 @@ def test_plot_settings_panel_fits_interactive_canvas_to_preview_viewport_aspect_
 
 
 def test_plot_settings_panel_allows_resizable_workspace_and_preview_split():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "_WORKSPACE_PANEL_WIDTH = 760" in source
     assert "_WORKSPACE_PANEL_MIN_WIDTH = 520" in source
@@ -1959,13 +2129,15 @@ def test_plot_settings_panel_allows_resizable_workspace_and_preview_split():
 
 
 def test_plot_settings_panel_exposes_contract_driven_position_mapping_controls():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "def _build_position_mapping_sections(self, layout: QVBoxLayout) -> None:" in source
     assert 'title="Mapping"' in source
     assert 'section_id="data.position.summary"' not in source
-    assert "self._position_species_checkboxes = {}" in source
-    assert '"Species"' in source
+    assert "self._position_species_checkboxes = {}" not in source
+    assert '"Species A"' in source
     assert "self.position_view_type = self._combo(" in source
     assert 'self.position_mapping_x = self._combo(["ps", "fs", "step", "frame"])' in source
     assert 'self.position_mapping_y = self._combo(["distance", "x", "y", "z"])' in source
@@ -1985,7 +2157,9 @@ def test_plot_settings_panel_exposes_contract_driven_position_mapping_controls()
 
 
 def test_position_2d_trajectory_width_lives_with_heatmap_rendering_and_persists():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert '"Trajectory line width"' in source
     assert 'tooltip_id="figure.heatmap.trajectory_width"' in source
@@ -1995,7 +2169,9 @@ def test_position_2d_trajectory_width_lives_with_heatmap_rendering_and_persists(
 
 
 def test_plot_settings_panel_uses_rdf_layer_summary_and_coordination_selector_choices():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "Use stored metadata" not in source
     assert "Same as Species A / stored metadata" not in source
@@ -2015,7 +2191,9 @@ def test_plot_settings_panel_uses_rdf_layer_summary_and_coordination_selector_ch
 
 
 def test_plot_settings_panel_has_only_fixed_light_styling():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
     assert "apply_light_palette(self)" in source
     assert "colors = light_colors()" in source
     assert "themeSwitch" not in source
@@ -2024,7 +2202,9 @@ def test_plot_settings_panel_has_only_fixed_light_styling():
 
 
 def test_plot_settings_panel_keeps_status_outside_hidden_preview_panel():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "root_layout.addWidget(self._status_label)" in source
     assert "right_layout.addWidget(self._status_label)" not in source
@@ -2032,7 +2212,9 @@ def test_plot_settings_panel_keeps_status_outside_hidden_preview_panel():
 
 
 def test_plot_settings_panel_exposes_per_axis_ticks_and_color_controls():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert 'self.x_axis_scale = self._bounded_float_line("1.0")' in source
     assert 'self.x_axis_offset = self._bounded_float_line("0.0")' in source
@@ -2056,7 +2238,9 @@ def test_plot_settings_panel_exposes_per_axis_ticks_and_color_controls():
 
 
 def test_plot_settings_panel_exposes_legend_title_font_only_under_legend_title():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "self.legend_title_font = self._positive_int_line()" in source
     assert '"Legend title font"' in source
@@ -2065,27 +2249,35 @@ def test_plot_settings_panel_exposes_legend_title_font_only_under_legend_title()
 
 
 def test_plot_settings_panel_keeps_reset_as_a_profile_action():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert '_page_button("Reset Profile to Defaults", self._handle_reset)' in source
     assert 'self._reset_button = QPushButton("Reset to Defaults")' not in source
 
 
 def test_plot_settings_panel_removes_preview_badge_strip_and_warning_banner():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "status_strip = QFrame(right_panel)" not in source
     assert 'self._warning_summary_label = QLabel("")' not in source
 
 
 def test_plot_settings_panel_gives_annotation_list_a_dedicated_object_name():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert 'self.annotation_list.setObjectName("annotationList")' in source
 
 
 def test_plot_settings_panel_uses_inline_annotation_reorder_arrows_instead_of_move_buttons():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "class _AnnotationRowWidget(QWidget):" in source
     assert 'self._annotation_move_up_button = QPushButton("Move Up")' not in source
@@ -2095,7 +2287,9 @@ def test_plot_settings_panel_uses_inline_annotation_reorder_arrows_instead_of_mo
 
 
 def test_plot_settings_panel_uses_static_section_headers_for_annotations_page():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "class _StaticSection(QFrame):" in source
     assert '"staticSectionHeaderLabel"' in source
@@ -2122,7 +2316,9 @@ def test_annotation_defaults_start_visible_in_preview_space():
 
 
 def test_plot_settings_panel_uses_cumulative_child_ids_in_series_list():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "cumulative::" in source
     # Base rows now show inline badges instead of child rows in the series list
@@ -2130,7 +2326,9 @@ def test_plot_settings_panel_uses_cumulative_child_ids_in_series_list():
 
 
 def test_orientation_gui_offers_density_line_view():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "_ORIENTATION_VIEW_TYPE_LABEL_BY_ID" in source
     assert '"View type"' in source
@@ -2202,7 +2400,9 @@ def test_position_and_coordination_2d_views_use_shared_heatmap_family():
 
 
 def test_temperature_is_registered_for_line_fit_controls():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert '"density", "rdf", "temperature"' in source
     assert (
@@ -2452,8 +2652,12 @@ def test_derive_synced_field_modes_maps_hidden_title_to_off_and_merges_partial_m
 
 
 def test_auto_manual_sync_uses_one_mode_map_and_no_locked_field_metadata():
-    gui_source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
-    cli_source = Path("src/linak/cli.py").read_text(encoding="utf-8")
+    gui_source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
+    cli_source = (Path(__file__).resolve().parents[1] / "src/linak/cli.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "_synced_field_locks" not in gui_source
     assert "_derive_synced_field_locks" not in gui_source
@@ -2649,13 +2853,15 @@ def test_derive_warning_messages_ignores_advanced_json_overlap():
 
 
 def test_non_position_mapping_sections_use_role_based_labels_and_notes():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert '"X-axis quantity"' in source
     assert '"Y-axis quantity"' in source
     assert '"Y quantity"' in source
     assert '"Color quantity"' in source
-    assert '"Species"' in source
+    assert '"Species A"' in source
     assert '"View type"' in source
     assert "coordination_line_x_quantity" in source
     assert "_COORDINATION_VIEW_TYPE_LABEL_BY_ID" in source
@@ -2668,17 +2874,15 @@ def test_non_position_mapping_sections_use_role_based_labels_and_notes():
 
 
 def test_density_target_filter_and_binning_controls_are_source_level():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
-    assert "self._density_species_checkboxes = {}" in source
-    assert "def _handle_density_species_checkbox_changed" in source
-    assert "def _enabled_density_species" in source
-    assert "def _apply_density_enabled_species_settings" in source
-    assert "self._apply_density_enabled_species_settings(" in source
-    assert "self._sync_density_species_selection_for_view_type(record_snapshot=False)" in source
-    assert '"density_enabled_species": density_enabled_species' in source
-    assert "QGridLayout(species_widget)" in source
-    assert "def _sync_density_species_selection_for_view_type" in source
+    assert "self._density_species_checkboxes = {}" not in source
+    assert "def _handle_density_species_checkbox_changed" not in source
+    assert "def _enabled_density_species" not in source
+    assert "QGridLayout(species_widget)" not in source
+    assert "consolidate_layer_visibility" in source
     assert "def _handle_density_range_change" in source
     assert "lower.textChanged.connect(self._handle_density_range_change)" in source
     assert "upper.textChanged.connect(self._handle_density_range_change)" in source
@@ -2691,7 +2895,9 @@ def test_density_target_filter_and_binning_controls_are_source_level():
 
 
 def test_series_list_row_move_collects_full_display_order():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
     start = source.index("def _handle_series_list_rows_moved")
     end = source.index("def _set_all_series_enabled", start)
     body = source[start:end]
@@ -2704,7 +2910,9 @@ def test_series_list_row_move_collects_full_display_order():
 
 
 def test_non_position_collect_settings_no_longer_emits_active_legacy_mapping_keys():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert 'settings["x_mode"] = density_x_mode' not in source
     assert (
@@ -2722,20 +2930,26 @@ def test_non_position_collect_settings_no_longer_emits_active_legacy_mapping_key
 
 
 def test_position_collect_settings_no_longer_reemits_legacy_mapping_options():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "settings.update(position_view_mapping_to_plot_options(mapping))" not in source
 
 
 def test_current_view_capability_checks_no_longer_depend_on_position_component_tokens():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert "def _current_position_component_token(self) -> str:" not in source
     assert "position_component=self._current_position_component_token()" not in source
 
 
 def test_settings_use_heatmap_rendering_checks_mapping_before_legacy_component():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
     helper_start = source.index(
         "def _settings_use_heatmap_rendering(settings: dict[str, Any]) -> bool:"
     )
@@ -2769,7 +2983,9 @@ def test_resolve_asset_path_finds_installed_share_assets(tmp_path):
 
 
 def test_heatmap_gui_separates_value_representation_from_color_mapping():
-    source = Path("src/linak/plot/plot_gui.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/plot/plot_gui.py").read_text(
+        encoding="utf-8"
+    )
 
     assert 'QGroupBox("Data Representation")' in source
     assert '"Displayed values"' in source

@@ -162,8 +162,8 @@ U_cSHE = V_water(CP2K electron-energy convention) - E_F - cshe_offset_ev
 ```
 
 All three terms use eV numerically for a one-electron potential in volts. The
-CLI and Python `PotentialConfig` now both store a **subtractive** offset, default
-+0.65 eV. The old signed-additive Python convention is removed. An explicitly
+CLI and Python `PotentialConfig` both store a **subtractive** offset, default
++0.65 eV. An explicitly
 negative CLI offset is subtracted as written. The calibration is not a universal
 SHE constant; it must match the intended water-reference method and electronic
 structure setup. The repository's original calibration refers to

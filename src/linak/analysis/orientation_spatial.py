@@ -190,6 +190,8 @@ class SpatialOrientationMap:
     colorbar_label: str
     normalization: str
     alignments: dict[str, Any] = field(default_factory=dict)
+    preview_moments: dict[str, Any] = field(default_factory=dict)
+    preview_density: np.ndarray | None = None
 
 
 def alignment_capability_from_header(header: Mapping[str, Any]) -> tuple[bool, str]:
@@ -429,6 +431,48 @@ def _common_projection_edges(source_edges: Sequence[np.ndarray]) -> np.ndarray:
     return common[np.r_[True, np.diff(common) > tolerance]]
 
 
+def _direct_orientation_registration(profile, axes, filters, interface_alignments):
+    from .interface_alignment import alignment_for_reference
+    from .interface_projection import defer_density_alignment
+
+    if not interface_alignments or profile.spatial_interface_view in {"full", "top"}:
+        return None
+    reference = profile.interface_reference
+    if reference is None or reference.reference_id not in interface_alignments:
+        return None
+    if not {"xyz"[index] for index in reference.lateral_indices}.intersection(
+        (*axes, *(filters or {}))
+    ):
+        return None
+    if profile.axis in axes:
+        raise ValueError(
+            "Choose Distance for the interface-normal axis when using interface alignment."
+        )
+    grid = profile.sparse_grid
+    if reference.unavailable_reason:
+        raise ValueError(reference.unavailable_reason)
+    if grid is not None and grid.density_geometry_reason:
+        raise ValueError(grid.density_geometry_reason)
+    groups = None if grid is None else grid.density_geometry_groups
+    if not groups or any(name not in group for group in groups for name in BOTTOM_MOMENT_CHANNELS):
+        raise ValueError(ALIGNMENT_RECOMPUTE)
+    if profile.interface_alignment_metadata is not None:
+        raise ValueError("Apply interface alignment to the original orientation grid only.")
+    alignment = alignment_for_reference(reference, interface_alignments)
+    if alignment is None:
+        return None
+    if profile.axis != reference.axis:
+        raise ValueError("The orientation axis does not match its alignment reference.")
+    cache_identity = (
+        None
+        if profile._gui_cache_key is None
+        else (profile._gui_cache_key, id(grid), id(groups), profile.coordinate_mode, profile.axis)
+    )
+    return defer_density_alignment(
+        _density_adapter(profile), alignment, cache_identity=cache_identity
+    )
+
+
 def spatial_orientation_map(
     profiles: Sequence[Any],
     *,
@@ -462,15 +506,26 @@ def spatial_orientation_map(
         )
     if not profiles or any(p.sparse_grid is None for p in profiles):
         raise ValueError("Spatial maps require an orientation sparse grid. Recompute orientation.")
+    registrations = [
+        _direct_orientation_registration(p, axes, filters, interface_alignments) for p in profiles
+    ]
     profiles = [
-        aligned_orientation_profile(p, axes, filters, interface_alignments) for p in profiles
+        p
+        if registration is not None
+        else aligned_orientation_profile(p, axes, filters, interface_alignments)
+        for p, registration in zip(profiles, registrations)
     ]
     registered_at = perf_counter()
     report_progress("Projecting orientation")
     density_seconds = 0.0
     original = tuple(
         _common_projection_edges(
-            [_orientation_grid_edges(profile.sparse_grid, axis) for profile in profiles]
+            [
+                getattr(registration, f"{axis}_bin_edges")
+                if registration is not None
+                else _orientation_grid_edges(profile.sparse_grid, axis)
+                for profile, registration in zip(profiles, registrations)
+            ]
         )
         for axis in axes
     )
@@ -492,7 +547,8 @@ def spatial_orientation_map(
     density_sum = np.zeros(shape)
     density_coverage = np.zeros(shape)
     folded_flags = set()
-    for profile in profiles:
+    preview_moments = {}
+    for profile, registration in zip(profiles, registrations):
         check_cancelled()
         grid = profile.sparse_grid
         view = profile.spatial_interface_view
@@ -529,6 +585,20 @@ def spatial_orientation_map(
                 )
             )
         flat = target[0] * shape[1] + target[1]
+        registered = None
+        if registration is not None:
+            from .interface_projection import project_registered_fields
+
+            density_filters = dict(filters or {})
+            if view != "full" and profile.coordinate_mode == "distance":
+                density_filters.setdefault("distance", (None, None))
+            registered = project_registered_fields(
+                registration,
+                axes,
+                tuple(edges),
+                density_filters,
+                extra_channels=BOTTOM_MOMENT_CHANNELS,
+            )
         for side in (("top", "bottom") if folded else ("single",)) if quantity != "density" else ():
             prefix = "" if side == "single" else side + "_"
             value_sum = getattr(grid, f"{prefix}cos_{angle}_sum")
@@ -539,12 +609,16 @@ def spatial_orientation_map(
                 )
             sums.setdefault(side, np.zeros(size))
             counts.setdefault(side, np.zeros(size))
-            sums[side] += np.bincount(
-                flat[mask], weights=np.asarray(value_sum)[mask], minlength=size
-            )
-            counts[side] += np.bincount(
-                flat[mask], weights=np.asarray(value_count)[mask], minlength=size
-            )
+            if registered is not None and side != "top":
+                sums[side] += registered["channels"][f"bottom_cos_{angle}_sum"].ravel()
+                counts[side] += registered["channels"][f"bottom_count_{angle}_valid"].ravel()
+            else:
+                sums[side] += np.bincount(
+                    flat[mask], weights=np.asarray(value_sum)[mask], minlength=size
+                )
+                counts[side] += np.bincount(
+                    flat[mask], weights=np.asarray(value_count)[mask], minlength=size
+                )
         if quantity != "average":
             available, reason = density_capability(profile)
             if not available:
@@ -557,15 +631,20 @@ def spatial_orientation_map(
             # Interface XY columns also need their per-interface normal volume.
             if view != "full" and profile.coordinate_mode == "distance":
                 density_filters.setdefault("distance", (None, None))
-            adapter = _density_adapter(profile)
+            adapter = registration if registration is not None else _density_adapter(profile)
             normalization_started = perf_counter()
-            _, density, coverage = _geometry_project_density(
-                adapter,
-                axes,
-                tuple(edges),
-                density_filters,
-                interface_view=view if view in {"full", "top", "bottom"} else "folded",
-            )
+            if registered is not None:
+                _, density, coverage = registered[
+                    view if view in {"full", "top", "bottom"} else "folded"
+                ]
+            else:
+                _, density, coverage = _geometry_project_density(
+                    adapter,
+                    axes,
+                    tuple(edges),
+                    density_filters,
+                    interface_view=view if view in {"full", "top", "bottom"} else "folded",
+                )
             density_seconds += perf_counter() - normalization_started
             density_sum += (
                 np.nan_to_num(density) * coverage / 1000.0
@@ -575,6 +654,9 @@ def spatial_orientation_map(
         raise ValueError(
             "Cannot combine folded symmetric and single/full-cell spatial orientation representations."
         )
+    preview_moments = {
+        side: (sums[side].reshape(shape), counts[side].reshape(shape)) for side in sums
+    }
     mean = np.zeros(size)
     available_sides = np.zeros(size)
     for side in sums:
@@ -604,6 +686,13 @@ def spatial_orientation_map(
         perf_counter() - registered_at - density_seconds,
         density_seconds,
     )
+    records = alignment_records(profiles)
+    for registration in registrations:
+        if registration is not None:
+            records[registration.interface_reference.reference_id] = {
+                **registration.interface_alignment_metadata,
+                "angle_convention": ANGLE_CONVENTION,
+            }
     return SpatialOrientationMap(
         edges[0],
         edges[1],
@@ -614,5 +703,7 @@ def spatial_orientation_map(
         "valid-molecule mean; equal interface means when folded"
         if quantity == "average"
         else "per-geometry physical volume and frame coverage; equal interface mean when folded",
-        alignment_records(profiles),
+        records,
+        preview_moments,
+        density if quantity == "density-weighted" else None,
     )

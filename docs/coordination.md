@@ -106,7 +106,8 @@ If LiNaK stores:
 then column `j` in both arrays refers to the same `species_a` atom at every
 frame.
 
-documented in [Position](position.md) and [Surface Estimation](surface-estimation.md).
+These conventions are documented in [Position](position.md) and
+[Surface Estimation](surface-estimation.md).
 
 ## Step 2: Resolve Neighbor Atoms
 

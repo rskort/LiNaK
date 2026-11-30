@@ -1416,22 +1416,34 @@ def _log_surface_estimate_candidate_debug(
 def _surface_layer_batches(context):
     """Fit independent layers after global context; keep tracking/filling ordered."""
     from ..parallel import batches, bounded_map, frame_batch_size, stage_workers
+
     count = len(context.frames)
     chunk_size = frame_batch_size(max(1, len(context.frames[0])) * 64)
-    workers = stage_workers('surface.frames', (count + chunk_size - 1) // chunk_size,
-                            bytes_per_task=max(1024 * 1024, len(context.frames[0]) * chunk_size * 64))
+    workers = stage_workers(
+        "surface.frames",
+        (count + chunk_size - 1) // chunk_size,
+        bytes_per_task=max(1024 * 1024, len(context.frames[0]) * chunk_size * 64),
+    )
+
     def inputs():
         for index in range(count):
             values, indices = _candidate_axis_values_and_indices(context, index)
             yield index, values, indices
+
     def fit(chunk):
         result = []
         for index, values, indices in chunk:
-            selected = (_extract_layer_selection(values, side=context.options.side, options=context.options)
-                        if values.size >= max(4, int(context.options.minimum_top_layer_atoms)) else None)
+            selected = (
+                _extract_layer_selection(values, side=context.options.side, options=context.options)
+                if values.size >= max(4, int(context.options.minimum_top_layer_atoms))
+                else None
+            )
             result.append((index, values, indices, selected))
         return result
-    for results in bounded_map(fit, batches(inputs(), chunk_size), workers=workers, stage='surface.frames'):
+
+    for results in bounded_map(
+        fit, batches(inputs(), chunk_size), workers=workers, stage="surface.frames"
+    ):
         yield from results
 
 
@@ -2374,13 +2386,14 @@ class NearestSubstrateSearch:
             raise ValueError("Nearest-atom targets must have shape (n, 3).")
         result = np.full(len(points), np.nan)
         from ..parallel import stage_workers, current_execution
+
         workers = 1
         execution = current_execution()
         if len(points) >= 4096 and execution is not None:
             cache = execution.nearest_decisions
             key = min(len(points), 8192)
             if key not in cache:
-                cache[key] = stage_workers('position.nearest', key, bytes_per_task=1024 * 1024)
+                cache[key] = stage_workers("position.nearest", key, bytes_per_task=1024 * 1024)
             workers = cache[key]
         # Scratch is independent of trajectory length and target count.
         block_size = 512 if self.query_translations is not None else 8192

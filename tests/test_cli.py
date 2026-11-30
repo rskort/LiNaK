@@ -550,12 +550,18 @@ def test_filter_plotter_kwargs_keeps_integration_config_for_profile_plotters():
     assert filtered == {"integration_config": config}
 
 
-def test_root_command_without_args_shows_overview(capsys):
-    rc = main(["--log-level", "ERROR"])
-    assert rc == 0
-    out = capsys.readouterr().out
-    assert "LiNaK Command Center" in out
-    assert "Core workflow" in out
+def test_root_command_without_args_opens_studio(monkeypatch):
+    import linak.gui
+
+    opened: list[dict] = []
+
+    def launch(**kwargs):
+        opened.append(kwargs)
+        return 0
+
+    monkeypatch.setattr(linak.gui, "launch_studio", launch)
+    assert main(["--log-level", "ERROR"]) == 0
+    assert opened == [{}]
 
 
 def test_hdf5_command_without_subcommand_shows_overview(capsys):
@@ -4799,7 +4805,7 @@ def test_read_plot_profile_for_apply_still_flattens_position_payload(monkeypatch
 
 
 def test_cli_no_longer_carries_dead_flatten_saved_profile_wrapper():
-    source = Path("src/linak/cli.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/cli.py").read_text(encoding="utf-8")
 
     assert "def _flatten_saved_plot_profile_payload(" not in source
 
@@ -5973,7 +5979,7 @@ def test_density_gui_groups_mapping_by_element_but_keeps_distinct_layers(tmp_pat
     )
     assert {
         descriptor["density_species"] for descriptor in filtered_catalog.series_descriptors
-    } == {"Pt", "species:Pt", "species:Pt_top"}
+    } == descriptor_species
 
     args.density_enabled_species = ["species:Pt_top"]
     restored_catalog = cli_mod._build_density_gui_lazy_catalog(
@@ -5982,22 +5988,26 @@ def test_density_gui_groups_mapping_by_element_but_keeps_distinct_layers(tmp_pat
     )
     assert {
         descriptor["density_species"] for descriptor in restored_catalog.series_descriptors
-    } == {"Pt", "species:Pt", "species:Pt_top"}
+    } == descriptor_species
 
 
-def test_density_gui_2d_resolves_element_mapping_to_available_raw_species():
-    segments = [
-        [
-            {"density_species": "species:Pt_top"},
-            {"density_species": "mol:H2O"},
-        ]
+def test_density_gui_2d_translates_old_element_filters_to_layer_visibility():
+    from linak.plot.layer_state import consolidate_layer_visibility
+
+    descriptors = [
+        {"series_id": "pt", "density_species": "species:Pt_top"},
+        {"series_id": "water", "density_species": "mol:H2O"},
     ]
+    for selected, hidden in [("Pt", "water"), ("mol:H2O", "pt")]:
+        updated = consolidate_layer_visibility(
+            {"series_descriptors": descriptors, "density_enabled_species": [selected]}, "density"
+        )
+        assert updated["series_descriptors"] == descriptors
+        assert updated["series_overrides"][hidden]["enabled"] is False
+        assert "density_enabled_species" not in updated
 
-    assert cli_mod._density_2d_single_species_from_segments(segments, ["Pt"]) == ("species:Pt_top")
-    assert cli_mod._density_2d_single_species_from_segments(segments, ["mol:H2O"]) == ("mol:H2O")
 
-
-def test_density_gui_symmetric_representation_overrides_stale_raw_axis_mapping(tmp_path):
+def test_density_gui_symmetric_views_preserve_requested_raw_axis_mapping(tmp_path):
     output = tmp_path / "symmetric_density_views.h5"
     edges = np.asarray([0.0, 1.0, 2.0], dtype=float)
     centers = np.asarray([0.5, 1.5], dtype=float)
@@ -6046,9 +6056,9 @@ def test_density_gui_symmetric_representation_overrides_stale_raw_axis_mapping(t
     top_catalog = cli_mod._build_density_gui_lazy_catalog(args, sources=[str(output)])
     top_context = top_catalog.build_render_context(args)
 
-    assert top_context.profile[0].coordinate_mode == "distance"
+    assert top_context.profile[0].coordinate_mode == "axis"
     assert top_context.plotter_kwargs is not None
-    assert top_context.plotter_kwargs["view_mapping"].x == "distance_to_surface"
+    assert top_context.plotter_kwargs["view_mapping"].x == "axis_coordinate"
     assert top_catalog.profile_filter_options is not None
     assert top_catalog.profile_filter_options["surface_view_capabilities"] == [
         "full",
@@ -6101,7 +6111,7 @@ def test_density_surface_capabilities_require_complete_paired_datasets():
     assert "Recompute density" in options["surface_view_unavailable_reason"]
 
 
-def test_density_gui_lazy_grid_species_filter_keeps_molecule_descriptors(tmp_path):
+def test_density_gui_lazy_grid_catalog_keeps_hidden_species_and_molecules(tmp_path):
     frame = Atoms(
         ["O", "H", "Pt"],
         positions=[[1.0, 1.0, 1.0], [1.0, 1.0, 1.96], [5.0, 5.0, 5.0]],
@@ -6138,7 +6148,12 @@ def test_density_gui_lazy_grid_species_filter_keeps_molecule_descriptors(tmp_pat
     ]
 
     assert descriptors
-    assert {descriptor["density_species"] for descriptor in descriptors} == {"mol:OH"}
+    assert {descriptor["density_species"] for descriptor in descriptors} == {
+        "H",
+        "O",
+        "Pt",
+        "mol:OH",
+    }
 
 
 @pytest.mark.parametrize("source_count", [1, 2])
@@ -6178,13 +6193,14 @@ def test_density_gui_2d_previews_float32_fine_grid_bins(tmp_path, source_count):
     catalog = cli_mod._build_density_gui_lazy_catalog(args, sources=sources)
     context = catalog.build_render_context(args)
     profile = context.profile[0]
-    assert profile.n_frames == source_count
-    assert np.count_nonzero(profile.number_density) == source_count
+    assert len(context.profile) == source_count
+    assert all(p.n_frames == 1 for p in context.profile)
+    assert all(np.count_nonzero(p.number_density) == 1 for p in context.profile)
     assert np.diff(profile.x_bin_edges) == pytest.approx(0.05)
     assert np.diff(profile.y_bin_edges) == pytest.approx(0.05)
 
 
-def test_density_gui_2d_averages_enabled_sparse_grid_sources(tmp_path):
+def test_density_gui_2d_keeps_sparse_grid_source_layers_independent(tmp_path):
     edges = np.asarray([0.0, 1.0], dtype=float)
     source_a = tmp_path / "density_grid_a.h5"
     source_b = tmp_path / "density_grid_b.h5"
@@ -6246,17 +6262,23 @@ def test_density_gui_2d_averages_enabled_sparse_grid_sources(tmp_path):
         return original_load_profiles(descriptors)
 
     catalog.load_profiles = _counting_load_profiles
-    descriptors = catalog.series_descriptors
+    masks = catalog.series_descriptors
+    assert len(masks) == 2
+    descriptors = [mask["density_heatmap_sources"][0] for mask in masks]
     combined_context = catalog.build_render_context(args)
     combined_profile = combined_context.profile[0]
 
     assert len(descriptors) == 2
     assert len({descriptor["series_id"] for descriptor in descriptors}) == 2
     assert len({descriptor["source_index"] for descriptor in descriptors}) == 2
-    assert len(combined_context.profile) == 1
+    assert len(combined_context.profile) == 2
+    assert [p.n_frames for p in combined_context.profile] == [1, 3]
+    assert [p.number_density[0, 0] for p in combined_context.profile] == pytest.approx(
+        [2000.0, 4000.0]
+    )
     assert combined_profile.species == "Na averaged X/Y"
-    assert combined_profile.n_frames == 4
-    assert combined_profile.number_density[0, 0] == pytest.approx(3500.0)
+    assert combined_profile.n_frames == 1
+    assert combined_profile.number_density[0, 0] == pytest.approx(2000.0)
     assert load_calls == 1
 
     args.title = "Restyled density"
@@ -6264,30 +6286,28 @@ def test_density_gui_2d_averages_enabled_sparse_grid_sources(tmp_path):
     assert restyled_context.profile[0] is combined_profile
     assert load_calls == 1
 
-    args.series_overrides = {
-        descriptors[1]["series_id"]: {"enabled": False},
-    }
-    filtered_context = catalog.build_render_context(args)
+    args.series_overrides = {masks[1]["series_id"]: {"enabled": False}}
+    filtered_context = cli_mod._build_density_gui_lazy_catalog(
+        args, sources=[str(source_a), str(source_b)]
+    ).build_render_context(args)
     filtered_profile = filtered_context.profile[0]
 
     assert len(filtered_context.profile) == 1
     assert filtered_profile.n_frames == 1
     assert filtered_profile.number_density[0, 0] == pytest.approx(2000.0)
-    assert load_calls == 2
 
-    args.series_overrides = {
-        descriptors[0]["series_id"]: {"enabled": False},
-    }
-    filtered_context = catalog.build_render_context(args)
+    args.series_overrides = {masks[0]["series_id"]: {"enabled": False}}
+    filtered_context = cli_mod._build_density_gui_lazy_catalog(
+        args, sources=[str(source_a), str(source_b)]
+    ).build_render_context(args)
     filtered_profile = filtered_context.profile[0]
 
     assert len(filtered_context.profile) == 1
     assert filtered_profile.n_frames == 3
     assert filtered_profile.number_density[0, 0] == pytest.approx(4000.0)
-    assert load_calls == 3
 
 
-def test_density_gui_2d_sanitizes_multi_species_mapping_selection(tmp_path):
+def test_density_gui_2d_preserves_multi_species_mapping_selection(tmp_path):
     edges = np.asarray([0.0, 1.0], dtype=float)
     source = tmp_path / "density_grid_multi_species.h5"
     save_density_profiles(
@@ -6334,9 +6354,10 @@ def test_density_gui_2d_sanitizes_multi_species_mapping_selection(tmp_path):
     descriptors = catalog.series_descriptors
     context = catalog.build_render_context(args)
 
-    assert {descriptor["density_species"] for descriptor in descriptors} == {"Na"}
-    assert len(context.profile) == 1
+    assert {descriptor["density_species"] for descriptor in descriptors} == {"Na", "mol:H2O"}
+    assert len(context.profile) == 2
     assert context.profile[0].species == "Na averaged X/Y"
+    assert context.profile[1].species == "mol:H2O averaged X/Y"
 
 
 def test_density_gui_2d_source_ids_use_loaded_file_not_origin_metadata(tmp_path):
@@ -6398,7 +6419,9 @@ def test_density_gui_2d_source_ids_use_loaded_file_not_origin_metadata(tmp_path)
         args,
         sources=[str(source_a), str(source_b)],
     )
-    descriptors = catalog.series_descriptors
+    masks = catalog.series_descriptors
+    assert len(masks) == 2
+    descriptors = [mask["density_heatmap_sources"][0] for mask in masks]
 
     assert len(descriptors) == 2
     assert len({descriptor["series_id"] for descriptor in descriptors}) == 2
@@ -6407,13 +6430,21 @@ def test_density_gui_2d_source_ids_use_loaded_file_not_origin_metadata(tmp_path)
         source_b.name,
     }
 
-    args.series_overrides = {descriptors[1]["series_id"]: {"enabled": False}}
-    filtered_profile = catalog.build_render_context(args).profile[0]
+    args.series_overrides = {masks[1]["series_id"]: {"enabled": False}}
+    filtered_profile = (
+        cli_mod._build_density_gui_lazy_catalog(args, sources=[str(source_a), str(source_b)])
+        .build_render_context(args)
+        .profile[0]
+    )
     assert filtered_profile.n_frames == 1
     assert filtered_profile.number_density[0, 0] == pytest.approx(2000.0)
 
-    args.series_overrides = {descriptors[0]["series_id"]: {"enabled": False}}
-    filtered_profile = catalog.build_render_context(args).profile[0]
+    args.series_overrides = {masks[0]["series_id"]: {"enabled": False}}
+    filtered_profile = (
+        cli_mod._build_density_gui_lazy_catalog(args, sources=[str(source_a), str(source_b)])
+        .build_render_context(args)
+        .profile[0]
+    )
     assert filtered_profile.n_frames == 3
     assert filtered_profile.number_density[0, 0] == pytest.approx(4000.0)
 
@@ -6476,22 +6507,32 @@ def test_density_gui_2d_combined_hdf5_keeps_grid_contributors_selectable(tmp_pat
     args.density_enabled_species = ["Na"]
 
     catalog = cli_mod._build_density_gui_lazy_catalog(args, sources=[str(combined_path)])
-    descriptors = catalog.series_descriptors
+    masks = catalog.series_descriptors
+    assert len(masks) == 2
+    descriptors = [mask["density_heatmap_sources"][0] for mask in masks]
     combined_profile = catalog.build_render_context(args).profile[0]
 
     assert len(descriptors) == 2
     assert len({descriptor["series_id"] for descriptor in descriptors}) == 2
     assert {descriptor["profile_index"] for descriptor in descriptors} == {0, 1}
-    assert combined_profile.n_frames == 4
-    assert combined_profile.number_density[0, 0] == pytest.approx(3500.0)
+    assert combined_profile.n_frames == 1
+    assert combined_profile.number_density[0, 0] == pytest.approx(2000.0)
 
-    args.series_overrides = {descriptors[1]["series_id"]: {"enabled": False}}
-    filtered_profile = catalog.build_render_context(args).profile[0]
+    args.series_overrides = {masks[1]["series_id"]: {"enabled": False}}
+    filtered_profile = (
+        cli_mod._build_density_gui_lazy_catalog(args, sources=[str(combined_path)])
+        .build_render_context(args)
+        .profile[0]
+    )
     assert filtered_profile.n_frames == 1
     assert filtered_profile.number_density[0, 0] == pytest.approx(2000.0)
 
-    args.series_overrides = {descriptors[0]["series_id"]: {"enabled": False}}
-    filtered_profile = catalog.build_render_context(args).profile[0]
+    args.series_overrides = {masks[0]["series_id"]: {"enabled": False}}
+    filtered_profile = (
+        cli_mod._build_density_gui_lazy_catalog(args, sources=[str(combined_path)])
+        .build_render_context(args)
+        .profile[0]
+    )
     assert filtered_profile.n_frames == 3
     assert filtered_profile.number_density[0, 0] == pytest.approx(4000.0)
 
@@ -7133,8 +7174,12 @@ def test_plot_density_gui_preview_switch_to_x_mode_does_not_drop_all_profiles(
     def _fake_gui_launcher(**kwargs):
         initial_settings = deepcopy(kwargs["initial_settings"])
         preview_settings = deepcopy(initial_settings)
-        preview_settings["x_mode"] = "x"
-        preview_settings["axis"] = "x"
+        preview_settings["view_mapping"] = {
+            "view_type_id": PLOT_VIEW_1D_LINE,
+            "x": "axis_coordinate",
+            "y": "mass_density",
+            "fixed_values": {"x_mode": "x"},
+        }
         kwargs["on_preview"](preview_settings)
 
     monkeypatch.setattr("linak.cli._render_profile_plot", _fake_render_profile_plot)
@@ -7157,7 +7202,11 @@ def test_plot_density_gui_preview_switch_to_x_mode_does_not_drop_all_profiles(
     x_mode_calls = [
         call
         for call in preview_calls
-        if isinstance(call["args"], Namespace) and call["args"].x_mode == "x"
+        if isinstance(call["args"], Namespace)
+        and cli_mod._resolve_density_plotter_kwargs(call["args"])["view_mapping"].fixed_values.get(
+            "x_mode"
+        )
+        == "x"
     ]
     assert x_mode_calls
     rendered_profiles = x_mode_calls[-1]["profile"]
@@ -7541,9 +7590,7 @@ def test_plot_density_gui_preparation_does_not_configure_render_backend(
     )
 
 
-def test_plot_density_gui_explicit_external_preview_uses_interactive_backend(
-    tmp_path, monkeypatch
-):
+def test_plot_density_gui_explicit_external_preview_uses_interactive_backend(tmp_path, monkeypatch):
     source_h5 = tmp_path / "source_density.h5"
     _write_density_hdf5(source_h5)
 
@@ -8148,7 +8195,7 @@ def test_open_plot_settings_gui_forwards_preview_figure_callback(monkeypatch):
 
 
 def test_plot_gui_uses_interactive_preview_for_all_analysis_types():
-    source = Path("src/linak/cli.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/cli.py").read_text(encoding="utf-8")
     gui_call_start = source.rindex("    _open_plot_settings_gui(")
     gui_call_body = source[gui_call_start : gui_call_start + 1200]
 
@@ -8157,7 +8204,7 @@ def test_plot_gui_uses_interactive_preview_for_all_analysis_types():
 
 
 def test_profile_plot_gui_has_data_signature_context_cache():
-    source = Path("src/linak/cli.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "src/linak/cli.py").read_text(encoding="utf-8")
 
     assert "context_cache: dict[str, _GuiPlotRenderContext] = {}" in source
     assert "def _gui_context_data_signature(" in source
@@ -8610,8 +8657,17 @@ def test_plot_density_gui_reopen_preserves_mapping_enabled_species(tmp_path, mon
     assert len(launches) == 2
     saved = _read_flat_plot_profile(source_h5, "plot:density")
     assert saved is not None
-    assert saved["density_enabled_species"] == ["Na"]
-    assert launches[1]["density_enabled_species"] == ["Na"]
+    assert "density_enabled_species" not in saved
+    assert "density_enabled_species" not in launches[1]
+    descriptors = launches[1]["series_descriptors"]
+    assert isinstance(descriptors, list)
+    assert {d["density_species"] for d in descriptors} == {"O", "Na"}
+    for settings in (saved, launches[1]):
+        overrides = settings["series_overrides"]
+        assert isinstance(overrides, dict)
+        for descriptor in descriptors:
+            enabled = overrides.get(descriptor["series_id"], {}).get("enabled", True)
+            assert enabled == (descriptor["density_species"] == "Na")
 
 
 def test_plot_density_gui_reopen_preserves_normalization_settings(tmp_path, monkeypatch):
@@ -8848,7 +8904,7 @@ def test_plot_density_gui_lazy_loading_only_reads_enabled_series_and_evicts_cach
         assert render_args.series_show_in_legend is None
 
 
-def test_density_gui_species_filter_only_keeps_matching_molecule_descriptor():
+def test_density_gui_descriptor_catalog_does_not_apply_old_species_filters():
     descriptors = [
         {"series_id": "h", "density_species": "mol:H", "default_label": "free H"},
         {"series_id": "o", "density_species": "mol:O", "default_label": "free O"},
@@ -8864,10 +8920,10 @@ def test_density_gui_species_filter_only_keeps_matching_molecule_descriptor():
         descriptors,
     )
 
-    assert [item["series_id"] for item in filtered] == ["oh"]
+    assert [item["series_id"] for item in filtered] == ["h", "o", "oh", "h2o"]
 
 
-def test_density_gui_species_filter_prevents_unchecked_species_lazy_load(tmp_path, monkeypatch):
+def test_density_gui_layer_visibility_prevents_hidden_species_lazy_load(tmp_path, monkeypatch):
     frame = Atoms(
         ["O", "Pt"],
         positions=[[0.0, 0.0, 0.10], [0.0, 0.0, 1.10]],
@@ -8896,7 +8952,12 @@ def test_density_gui_species_filter_prevents_unchecked_species_lazy_load(tmp_pat
 
     args = build_parser().parse_args(["plot", str(source_h5)])
     args.density_enabled_species = ["O"]
-    context = _build_density_gui_context(args, sources=[str(source_h5)])
+    catalog = cli_mod._build_density_gui_lazy_catalog(args, sources=[str(source_h5)])
+    assert {d["density_species"] for d in catalog.series_descriptors} == {"O", "Pt"}
+    args.series_overrides = {
+        d["series_id"]: {"enabled": d["density_species"] == "O"} for d in catalog.series_descriptors
+    }
+    context = catalog.build_render_context(args)
 
     assert [descriptor["density_species"] for descriptor in context.series_descriptors] == ["O"]
     assert [profile.species for profile in context.profile] == ["O"]
@@ -9398,7 +9459,9 @@ def test_position_gui_round_robin_initial_series_selection_spans_profiles():
     assert selected == {"H:0", "O:0", "Pt:0", "H:1", "O:1"}
 
 
-def test_plot_position_gui_auto_reduces_excessive_atom_series(tmp_path, monkeypatch, caplog):
+def test_plot_position_gui_preserves_large_selection_and_scientific_binning(
+    tmp_path, monkeypatch, caplog
+):
     source_h5 = tmp_path / "large_position.h5"
     _write_large_position_hdf5(source_h5, n_atoms=200, n_frames=3)
     captured: dict[str, object] = {}
@@ -9450,16 +9513,13 @@ def test_plot_position_gui_auto_reduces_excessive_atom_series(tmp_path, monkeypa
         for series_id, entry in overrides.items()
         if isinstance(entry, dict) and entry.get("enabled") is False
     ]
-    assert len(enabled) == 64
-    assert len(disabled) == 136
-    assert initial["x_bin_width"] > 0
-    assert initial["x_bin_reducer"] == "mean"
-    assert "HDF5 data is unchanged" in initial["_auto_display_note"]
-    assert "Position GUI auto-reduced display" in caplog.text
-    assert "HDF5 data is unchanged" in caplog.text
+    assert len(enabled) == 200
+    assert not disabled
+    assert initial.get("x_bin_width") is None
+    assert "_auto_display_note" not in initial
 
 
-def test_position_gui_lazy_catalog_filters_mapping_species(tmp_path):
+def test_position_gui_lazy_catalog_keeps_all_mapping_species(tmp_path):
     source_h5 = tmp_path / "position_species.h5"
     save_position_profiles(
         [
@@ -9485,12 +9545,11 @@ def test_position_gui_lazy_catalog_filters_mapping_species(tmp_path):
         sources=[str(source_h5)],
     )
 
-    assert len(filtered_catalog.series_descriptors) == 1
-    assert filtered_catalog.series_descriptors[0]["position_species"] == "O"
-    assert filtered_catalog.series_descriptors[0]["rendered_species"] == "O"
+    assert {d["position_species"] for d in filtered_catalog.series_descriptors} == {"H", "O"}
+    assert {d["rendered_species"] for d in filtered_catalog.series_descriptors} == {"H", "O"}
 
 
-def test_plot_position_gui_combined_sources_auto_reduces_after_descriptor_expansion(
+def test_plot_position_gui_combined_sources_preserves_selection_for_preview_lod(
     tmp_path, monkeypatch
 ):
     source_h5_a = tmp_path / "large_a_position.h5"
@@ -9544,8 +9603,8 @@ def test_plot_position_gui_combined_sources_auto_reduces_after_descriptor_expans
         for series_id, entry in initial["series_overrides"].items()
         if isinstance(entry, dict) and entry.get("enabled") is True
     ]
-    assert len(enabled) == 64
-    assert "Position GUI auto-reduced display" in initial["_auto_display_note"]
+    assert len(enabled) == 200
+    assert "_auto_display_note" not in initial
 
 
 def test_plot_position_gui_uses_saved_projection_filter_before_initial_guard(tmp_path, monkeypatch):

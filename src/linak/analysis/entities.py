@@ -62,6 +62,7 @@ class EntityResolver:
         result = {}
         for label in labels:
             if label.startswith("mol:"):
+                assert topology is not None
                 members = topology.indices_for(label)
                 positions, _ = molecule_positions_with_masses(frame, members)
             else:
@@ -81,7 +82,7 @@ class EntityResolver:
 
 def atom_selector_indices(label: str) -> np.ndarray:
     """Expand an RDF atom selector into its unique atom indices."""
-    indices = []
+    indices: list[int] = []
     for part in label[6:-1].split(","):
         if ".." in part:
             start, end = map(int, part.split(".."))

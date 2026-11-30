@@ -85,6 +85,7 @@ PLOT_SETTINGS_DENSITY_KEYS = (
     "interface_view",
     "species",
     "density_enabled_species",
+    "density_disabled_heatmap_sources",
     "density_active_view_type",
     "density_view_states",
     "axis",

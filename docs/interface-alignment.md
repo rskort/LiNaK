@@ -104,13 +104,6 @@ geometry determine reuse; a changed source is loaded again. Debug logging
 reports stage timings and cache hits. These optimizations do not require
 recomputing files that already support alignment.
 
-Developers can compare the analytical path against the polygon calculation and
-measure cold registration, warm registration, and preview drawing separately:
-
-```console
-python -m benchmarks.compare_orientation_alignment --grid-size 64 --groups 4
-```
-
 ## Stored reference geometry
 
 New symmetric density, position, and orientation results automatically contain up to five

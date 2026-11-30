@@ -9,7 +9,7 @@ authors:
     orcid: "https://orcid.org/0009-0003-0541-9521"
     affiliation: "Leiden Institute of Chemistry, Leiden University"
 
-version: "0.10.4"
+version: "0.10.5"
 url: "https://github.com/rskort/LiNaK/"
 repository-code: "https://github.com/rskort/LiNaK/"
 license: "Apache-2.0"
@@ -20,7 +20,9 @@ abstract: >
   and Python interfaces for computing and plotting density profiles,
   atom-resolved positions, radial distribution
   functions, coordination metrics, electrostatic-potential-related quantities,
-  and water orientation analyses. LiNaK is designed with particular emphasis on
+  water orientation, and temperature analyses. LiNaK Studio provides a desktop
+  application for inspecting trajectories and viewing computed results.
+  LiNaK is designed with particular emphasis on
   electrochemical and interfacial simulation workflows, while remaining
   applicable to general molecular dynamics trajectories. The package supports
   HDF5-based data storage and reproducible metadata-rich outputs, and includes

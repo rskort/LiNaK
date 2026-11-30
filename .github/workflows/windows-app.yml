@@ -1,0 +1,37 @@
+name: Windows application
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - 'src/linak/gui/**'
+      - 'src/linak/plot/**'
+      - 'src/linak/cli.py'
+      - 'packaging/windows/**'
+      - 'pyproject.toml'
+      - 'dev.py'
+      - 'setup.cfg'
+      - 'MANIFEST.in'
+      - '.github/workflows/windows-app.yml'
+
+jobs:
+  portable:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Install application and build tools
+        run: python dev.py pip install -e ".[desktop-build]"
+      - name: Build portable application
+        run: python dev.py --script packaging/windows/build.py
+      - name: Smoke-test outside the checkout
+        run: python dev.py --script packaging/windows/smoke.py dist/LiNaK/LiNaK.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiNaK-Studio-windows-x64
+          path: dist/LiNaK-Studio-*-windows-x64.zip

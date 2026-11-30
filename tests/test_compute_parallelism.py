@@ -1,16 +1,21 @@
 """Allocation bounds, ordered execution and scientific parallel equivalence."""
 
 from dataclasses import fields, is_dataclass
-import importlib.util
-from pathlib import Path
 import threading
 import time
 
+import h5py
 import numpy as np
 import pytest
 
 from linak import runtime_resources as resources
-from linak.parallel import AUTO_POLICIES, bounded_map, computation, stage_workers
+from linak.parallel import (
+    AUTO_POLICIES,
+    analysis_execution,
+    bounded_map,
+    computation,
+    stage_workers,
+)
 from linak.cancellation import ComputationCancelled, cancellation_scope
 from linak.analysis.density import compute_all_density_profiles, save_density_profiles
 from linak.analysis.orientation import compute_orientation_profile, save_orientation_profile
@@ -96,6 +101,41 @@ def test_stage_policy_and_explicit_budget_are_separate(monkeypatch):
         assert stage_workers("density.frames", 100, serial_reason="ordered provider") == 1
 
 
+@pytest.mark.parametrize("stage", AUTO_POLICIES)
+def test_automatic_policies_scale_with_work_and_respect_resources(stage, monkeypatch, caplog):
+    monkeypatch.setattr(resources, "detect_cpu_count", lambda: 48)
+    ceiling, per_worker = AUTO_POLICIES[stage]
+    with computation(None, 512), caplog.at_level("INFO", logger="linak.parallel"):
+        assert stage_workers(stage, 1) == 1
+        assert stage_workers(stage, per_worker * 2) == 2
+        assert stage_workers(stage, per_worker * 100) == ceiling
+    assert not caplog.records
+    with computation(1, 512):
+        assert stage_workers(stage, per_worker * 100) == 1
+    with computation(None, 4):
+        assert stage_workers(stage, per_worker * 100, bytes_per_task=resources.MIB) == 1
+    monkeypatch.setattr(resources, "detect_cpu_count", lambda: 1)
+    with computation(None, 512):
+        assert stage_workers(stage, per_worker * 100) == 1
+
+
+def test_python_entry_point_defaults_to_auto_and_inherits_explicit_scope(monkeypatch):
+    monkeypatch.setattr(resources, "detect_cpu_count", lambda: 48)
+
+    @analysis_execution
+    def compute(*, threads=None, memory_budget_mib=None):
+        return stage_workers("density.frames", 100)
+
+    assert compute() == 4
+    assert compute(threads=1) == 1
+    with computation(2, 512):
+        assert compute() == 2
+        assert compute(threads=1) == 1
+        assert compute(memory_budget_mib=4) == 1
+    with computation(None, 4):
+        assert compute(threads=8) == 1
+
+
 def test_bounded_map_orders_results_and_limits_prefetch():
     reads = []
     main_thread = threading.get_ident()
@@ -114,6 +154,47 @@ def test_bounded_map_orders_results_and_limits_prefetch():
     assert next(iterator) == 0
     assert len(reads) == 4
     assert list(iterator) == list(range(1, 20))
+
+
+@pytest.mark.parametrize("nonfinite", [False, True])
+@pytest.mark.parametrize("with_blocks", [False, True])
+def test_density_statistics_updates_preserve_finite_and_missing_bins(nonfinite, with_blocks):
+    from linak.analysis.density import (
+        _empty_density_statistics_moments,
+        _update_density_statistics_moments,
+    )
+
+    values = np.array([[1.0, 0.0, 3.0], [2.0, 4.0, 0.0], [0.0, 5.0, 6.0]])
+    if nonfinite:
+        values[0, 1] = np.nan
+        values[1, 2] = np.inf
+        values[2] = np.nan
+    counts = np.array([[2, 0, 6], [4, 8, 0], [0, 10, 12]])
+    blocks = np.array([0, 0, 1]) if with_blocks else None
+    moments = _empty_density_statistics_moments(n_bins=3, n_blocks=2 if with_blocks else None)
+    for index in range(3):
+        _update_density_statistics_moments(
+            moments,
+            histogram=counts[index],
+            density_values=values[index],
+            frame_index=index,
+            block_index_by_frame=blocks,
+        )
+    finite = np.isfinite(values)
+    valid_values = np.where(finite, values, 0.0)
+    np.testing.assert_array_equal(moments.point_count, counts.sum(axis=0))
+    np.testing.assert_array_equal(moments.sample_n, finite.sum(axis=0))
+    np.testing.assert_array_equal(moments.sample_sum, valid_values.sum(axis=0))
+    np.testing.assert_array_equal(moments.sample_sumsq, (valid_values**2).sum(axis=0))
+    if with_blocks:
+        for block in range(2):
+            np.testing.assert_array_equal(
+                moments.block_sum[block], valid_values[blocks == block].sum(axis=0)
+            )
+            np.testing.assert_array_equal(
+                moments.block_n[block], finite[blocks == block].sum(axis=0)
+            )
+        np.testing.assert_array_equal(moments.block_frames, [2, 1])
 
 
 def test_bounded_map_rejects_late_work_after_cancellation():
@@ -185,12 +266,43 @@ def test_density_and_orientation_serial_parallel_match(tilted, tmp_path):
         paths = [tmp_path / f"{name}-{count}.h5" for count in (1, 2)]
         save(serial, paths[0])
         save(parallel, paths[1])
-        spec = importlib.util.spec_from_file_location(
-            "benchmark_compute", Path("benchmarks/benchmark_compute.py")
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        module.compare_results(*paths)
+        with h5py.File(paths[0], "r") as left, h5py.File(paths[1], "r") as right:
+            names: list[str] = []
+            left.visit(names.append)
+            other_names: list[str] = []
+            right.visit(other_names.append)
+            assert names == other_names
+            for key in names:
+                if isinstance(left[key], h5py.Dataset):
+                    assert left[key].dtype == right[key].dtype
+                    assert_equivalent(left[key][()], right[key][()])
+
+
+@pytest.mark.parametrize("analysis", ["density", "orientation"])
+def test_automatic_analysis_uses_pool_and_matches_serial(analysis, monkeypatch):
+    from linak.analysis import density, orientation
+
+    monkeypatch.setattr(resources, "detect_cpu_count", lambda: 8)
+    module, compute, extra = (
+        (density, compute_all_density_profiles, dict(species="O", grid_bin_width=1.0))
+        if analysis == "density"
+        else (orientation, compute_orientation_profile, {})
+    )
+    selected = []
+    original = module.bounded_map
+
+    def record(function, values, **kwargs):
+        selected.append(kwargs["workers"])
+        return original(function, values, **kwargs)
+
+    monkeypatch.setattr(module, "bounded_map", record)
+    frames = trajectory() * 8
+    options = dict(surface_layout="symmetric", surface_elements=["Pt"], bin_width=0.5)
+    serial = compute(frames, threads=1, **options, **extra)
+    selected.clear()
+    automatic = compute(frames, **options, **extra)
+    assert max(selected) > 1
+    assert_equivalent(serial, automatic)
 
 
 @pytest.mark.parametrize("tilted", [False, True])

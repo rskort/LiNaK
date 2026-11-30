@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 import logging
 import threading
@@ -30,6 +32,7 @@ class SessionMessage:
 _warning_lock = threading.RLock()
 _warning_sessions: set[SessionLog] = set()
 _previous_showwarning: Callable[..., Any] | None = None
+_CURRENT_SESSION: ContextVar[Any] = ContextVar("linak_diagnostic_session", default=None)
 
 
 def _showwarning(
@@ -47,6 +50,8 @@ def _showwarning(
     through_logging = previous is getattr(logging, "_showwarning", None) and file is None
     if not through_logging:
         for session in sessions:
+            if not session.accepts_context():
+                continue
             session.publish(
                 str(message),
                 level=logging.WARNING,
@@ -63,6 +68,8 @@ class _SessionHandler(logging.Handler):
         self.session = session
 
     def emit(self, record: logging.LogRecord) -> None:
+        if not self.session.accepts_context():
+            return
         details = []
         if record.exc_info:
             details.append(logging.Formatter().formatException(record.exc_info))
@@ -80,13 +87,25 @@ class _SessionHandler(logging.Handler):
 class SessionLog:
     """Collect messages once; subscribers are notified without touching widgets."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, scoped: bool = False) -> None:
+        self._scoped = scoped
         self._lock = threading.RLock()
         self._entries: list[SessionMessage] = []
         self._listeners: list[Callable[[], None]] = []
         self._closed = False
         self._revision = 0
         self._handler: _SessionHandler | None = None
+
+    def accepts_context(self) -> bool:
+        return not self._scoped or _CURRENT_SESSION.get() is self
+
+    @contextmanager
+    def scope(self):
+        token = _CURRENT_SESSION.set(self)
+        try:
+            yield
+        finally:
+            _CURRENT_SESSION.reset(token)
 
     def subscribe(self, listener: Callable[[], None]) -> None:
         with self._lock:

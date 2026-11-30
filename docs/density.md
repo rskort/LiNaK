@@ -5,8 +5,21 @@ With `--surface-distance-mode nearest-atom`, LiNaK instead computes mass or
 number **distance distributions**, in amu/Å or atoms/molecules per Å. Supported
 maps combine nearest distance with X or Y and use squared-coordinate units.
 They do not use physical bin volumes or full-cell Cartesian views. See
-[density and distance distributions](density-distributions.md) for the definitions,
-Studio controls, compatibility rules and measured performance.
+[nearest-atom surface distances](nearest_surface_distances.md) for definitions,
+units, supported views, Studio controls, and compatibility rules.
+
+## Density Masks in Studio
+
+New plotting profiles and files without saved plotting settings default to
+surface distance for 1D plots. Reopening a saved profile restores its chosen
+coordinate. The 1D and 2D views retain their own visibility and styling.
+Each source profile appears as its own layer under **Layers**, including
+separate layers of the same species from different files. Species checkboxes
+control their member layers; individual layers retain their own visibility
+and appearance. There is no separate species visibility filter in Data.
+Exporting multiple masks includes their species and layer identifiers and
+numerical values before color clipping. See the [Studio guide](studio.md#species-and-density-rendering)
+for species masks and colormap backgrounds.
 
 ## Symmetric Cells
 
@@ -71,7 +84,8 @@ represents the mean sampled distribution rather than a single-frame snapshot.
 ### Atomic Selections
 
 If a chemical symbol such as `O`, `H`, `Li`, or `Pt` is selected, LiNaK bins
-the axis coordinate of each matching atom.
+the axis coordinate of each matching atom. `element:O` explicitly selects an
+element; `species:Ow` selects a stored raw atom label.
 
 ### Water Selection
 
@@ -82,9 +96,16 @@ detection and geometry handling are described in
 
 ### `all` Selection
 
-If `--species all` is used, LiNaK generates one density profile per detected
-element species and, when water molecules are detected, one additional `H2O`
-profile.
+`--species all` includes elemental profiles, grouped raw-label profiles where
+elements have distinct stored labels, and active O/H molecular profiles in one
+file. `--species elements` and `--species molecules` restrict the group.
+
+Explicit molecular selectors are `mol:H`, `mol:O`, `mol:OH`, `mol:H2O`, and
+`mol:H3O`. Their positions are PBC-aware molecular centers of mass, carrying
+the complete molecular mass. Unprefixed `H` and `O` select all atoms of those
+elements; `mol:H` and `mol:O` select free atoms only. Group selection uses
+`--min-molecule-frames` (default 5) for non-water molecular classes; explicit
+molecular selections are honored independently of this threshold.
 
 ## Coordinate System Used For Binning
 

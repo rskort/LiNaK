@@ -11,8 +11,6 @@ import pytest
 
 from linak import cli
 from linak.analysis.schema import get_analysis_schema
-from linak.gui.actions import ActionRegistry
-from linak.gui.model import ProjectStore, Task
 from linak.plot.plot_settings import read_plot_profile, write_plot_profile
 from linak.storage.hdf5_utils import write_linak_hdf5
 
@@ -44,7 +42,6 @@ def test_removed_analysis_is_not_advertised_or_importable():
                     check_help(child)
 
     check_help(parser)
-    assert "msd" not in {action.action_id for action in ActionRegistry().actions}
     assert "msd" not in cli._ANALYSIS_TO_PROFILE_KEY
     schema = get_analysis_schema("msd")
     assert schema.default_units_map == {}
@@ -162,24 +159,3 @@ def test_legacy_analysis_cannot_be_combined(legacy_analysis_file, tmp_path, caps
     assert "supports LiNaK" in capsys.readouterr().err
     assert not output.exists()
     assert source.read_bytes() == second.read_bytes() == before
-
-
-def test_legacy_task_history_loads_without_registering_removed_action(tmp_path):
-    store = ProjectStore(tmp_path)
-    store.tasks = [
-        Task(
-            action_id="msd",
-            action_name="MSD",
-            input_item_id="old-source",
-            status="finished",
-            settings_snapshot={"species": "O", "timestep_fs": 0.5},
-        )
-    ]
-    store.save()
-    before = store.manifest_path.read_bytes()
-    reopened = ProjectStore(tmp_path)
-    reopened.load()
-    assert reopened.tasks[0].settings_snapshot == store.tasks[0].settings_snapshot
-    assert store.manifest_path.read_bytes() == before
-    with pytest.raises(KeyError):
-        ActionRegistry().by_id(reopened.tasks[0].action_id)

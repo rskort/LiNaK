@@ -61,7 +61,21 @@ If a specific species is requested, LiNaK identifies the indices of that
 species in the reference layout and tracks those exact columns throughout the
 trajectory.
 
-If `--species all` is used, LiNaK computes one profile per element species.
+Use `--species all` (the default when omitted) to store elemental, grouped raw-label,
+and active O/H molecular selections together in one position file.
+`--species elements` restricts this to elements; `--species molecules` selects molecular
+profiles. Explicit selectors include `element:O`, `species:Ow`, and `mol:H2O`.
+
+Molecular profiles track PBC-aware centers of mass using oxygen anchors
+(hydrogen anchors for `mol:H`). A column is `NaN` while its anchor is outside
+the selected molecular class. `atom_indices` identifies anchors in these files.
+The O/H classifier runs per frame; `--oh-cutoff` and `--oh-topology-backend`
+control its definition.
+
+Compatible repeated computations merge species/axis profiles into the same
+`.position.h5` file and update matching profiles while preserving saved plot
+settings. Incompatible sources, frame/time grids, cell geometry, or surface
+settings produce a numbered file instead.
 
 ## Coordinate Handling
 
@@ -79,13 +93,15 @@ It also computes a fourth coordinate-like quantity,
 
 ## Surface Distance Logic
 
-LiNaK first estimates a surface reference along the chosen axis using the same
-machinery as the density and coordination workflows. See
-[Surface Estimation](surface-estimation.md).
+In plane mode, LiNaK estimates a frame-wise reference using the same machinery
+as density and coordination. Distances use the canonical periodic slab image:
+`q - q_top` for the positive interface and `q_bottom - q` for the negative
+interface. Symmetric folded views retain outward distances and side assignments.
+See [Surface Estimation](surface-estimation.md).
 
-If a valid frame-wise surface reference exists, LiNaK stores:
-
-`distance_to_surface(frame, atom) = axis_coordinate(frame, atom) - surface_position(frame)`
+With `--surface-distance-mode nearest-atom`, the stored distance is instead the
+nonnegative minimum-image distance to an eligible substrate atom. Molecular
+selections use their centers of mass. See [Nearest-atom surface distances](nearest_surface_distances.md).
 
 If frame-wise alignment is not available, LiNaK still fills
 `distance_to_surface_A`, but with the raw axis coordinate instead. In that case
@@ -171,7 +187,7 @@ surface-distance logic produced here.
 The stored position profile can be plotted in two broad ways:
 
 - 1D time-based components such as `distance`, `x`, `y`, and `z`
-- `2d-projection` (legacy alias: `xy-z`)
+- `--view-type 2d-heatmap` for a configurable trajectory projection
 
 The 2D projection plot is a plot-only view built from the stored matrices. It
 does not change the HDF5 data model. The projection view lets the user choose:
@@ -191,7 +207,8 @@ are distinguished:
 
 - `Continuous quantity` colors trajectory segments by any stored coordinate or
   time quantity, including distance to the surface and time.
-- `Species / layer` assigns a categorical color to each selected species/profile.
+- `Species / layer` assigns editable categorical colors to tracked trajectories
+  under species headings.
   Colors, visibility, labels, and legend participation can then be edited in the
   Layers panel.
 
@@ -200,6 +217,12 @@ controls, and a uniform `Trajectory line width` under Heatmap rendering for
 continuous-color views. These settings are saved with the position plot
 profile. Continuous trajectories are rendered as strokes; point markers appear
 only for isolated samples that cannot form a line segment.
+
+In categorical mode, the Layers list groups trajectories by species. Search by
+species, atom ID, or source with **Filter list**. **Show matches** isolates the
+matches; **Hide matches** hides them. **Isolate** shows one selected trajectory,
+and **Apply this style to species** copies its appearance to its species without
+changing labels or visibility. These changes support Undo.
 
 A file computed with `--species Cs` contains only the Cs profile. To compare
 categorical colors for several species in one GUI session, compute a position

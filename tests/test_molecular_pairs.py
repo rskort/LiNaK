@@ -117,7 +117,7 @@ def test_molecular_roundtrip_and_reversed_rdf(tmp_path):
 @pytest.mark.parametrize("selector", ["mol:H", "mol:O", "mol:OH", "mol:H2O", "mol:H3O"])
 def test_all_molecular_selectors(selector):
     hydrogen_count = {"mol:H": 1, "mol:O": 0, "mol:OH": 1, "mol:H2O": 2, "mol:H3O": 3}[selector]
-    positions = [[4, 1, 1], [1, 1, 1]]
+    positions: list[list[float]] = [[4, 1, 1], [1, 1, 1]]
     positions += [[1.9, 1, 1], [1, 1.9, 1], [1, 1, 1.9]][:hydrogen_count]
     if selector == "mol:H":
         positions[2] = [6, 1, 1]

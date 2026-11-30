@@ -1,5 +1,7 @@
 """Statistical contracts shared by calculation, plots, Studio and exports."""
 
+from typing import Any
+
 import csv
 
 from ase import Atoms
@@ -124,7 +126,7 @@ def test_bars_and_band_export_identical_intervals(tmp_path):
     stats = build_series_statistics(point_count=np.array([500, 500]), sample_values=samples())
     states = []
     for style in ("band", "whiskers"):
-        state = {}
+        state: dict[str, Any] = {}
         plot_line_series(
             np.array([0.0, 1.0]),
             samples().mean(0),
@@ -157,7 +159,7 @@ def test_export_interval_bounds_follow_finite_points(tmp_path):
     values = np.column_stack([samples()[:, 0], np.full(500, np.nan), samples()[:, 1]])
     values[100:, 2] = np.nan
     stats = build_series_statistics(point_count=np.array([500, 0, 100]), sample_values=values)
-    state = {}
+    state: dict[str, Any] = {}
     plot_line_series(
         np.arange(3.0),
         np.array([values[:, 0].mean(), np.nan, np.nanmean(values[:, 2])]),
@@ -191,7 +193,7 @@ def test_temperature_time_windows_have_same_shared_uncertainty(tmp_path):
         "".join(f"1\ni = {i}, time = {i}\nH {1 + i * 0.001} 0 0\n" for i in range(100))
     )
     profile = compute_temperature_from_velocity_xyz(source, velocity_unit="angstrom/fs")[0]
-    state = {}
+    state: dict[str, Any] = {}
     plot_temperature_profile(
         profile,
         show=False,
@@ -361,7 +363,7 @@ def test_cli_and_studio_share_bootstrap_configuration(tmp_path, monkeypatch, mod
         },
     )
     path = rdf.save_rdf_profile(profile, tmp_path / "test.rdf.h5")
-    state = {}
+    state: dict[str, Any] = {}
     plotter = rdf.plot_rdf_profiles
     from functools import wraps
 

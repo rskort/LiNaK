@@ -47,7 +47,7 @@ def water_cube(
 ):
     symbols, positions = [], []
     for z in np.linspace(bottom, top, 7):
-        for x, y in ((2, 2), (7, 2), (2, 7), (7, 7)):
+        for x, y in ((2.0, 2.0), (7.0, 2.0), (2.0, 7.0), (7.0, 7.0)):
             symbols.append("Pt")
             positions.append([x, y, z])
     if step:
@@ -61,7 +61,7 @@ def water_cube(
         if split and 9 < distance < gap - 9:
             continue
         xy_shift = 2.5 * (plane % 2)
-        for x, y in ((2, 2), (7, 2), (2, 7), (7, 7)):
+        for x, y in ((2.0, 2.0), (7.0, 2.0), (2.0, 7.0), (7.0, 7.0)):
             x, y = (x + xy_shift) % 10, (y + xy_shift) % 10
             z = (top + distance) % 40
             symbols.extend(("O", "H", "H"))
@@ -444,7 +444,11 @@ def test_batch_callbacks_preserve_order_and_time_across_append(tmp_path):
     assert [record.time_fs for record in records] == [20, 22]
 
 
-def test_saved_plan_can_be_reused_from_cli_without_repeating_its_selection(tmp_path):
+def test_saved_plan_can_be_reused_from_cli_without_repeating_its_selection(tmp_path, monkeypatch):
+    def unexpected_studio(args):
+        pytest.fail("Reference diagnostics must write a figure without launching Studio.")
+
+    monkeypatch.setattr("linak.cli._launch_studio", unexpected_studio)
     cube = water_cube(tmp_path / "v_hartree.cube")
     write_cube_file(cube, cube.source_path)
     (tmp_path / "output.out").write_text("Fermi energy [eV]: 1\n")

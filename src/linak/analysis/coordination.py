@@ -11,7 +11,7 @@ from ..cell_geometry import ProfileCellGeometry, profile_geometry_datasets
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import islice
-from ..parallel import analysis_execution, batches, bounded_map, frame_batch_size, stage_workers, timed_stage
+from ..parallel import analysis_execution, batches, bounded_map, frame_batch_size, stage_workers
 from ..runtime_resources import MIB, resolve_resource_policy
 import logging
 from pathlib import Path
@@ -760,7 +760,7 @@ def resolve_coordination_cutoff(
     diagnostic_plot_output: str | Path | None = None,
     oh_cutoff: float = 1.27,
     oh_topology_backend: str = "auto",
-    threads: int | None = 1,
+    threads: int | None = None,
     memory_budget_mib: float | None = None,
 ) -> CoordinationCutoffResolution:
     label_a = _normalize_species(species_a)
@@ -793,7 +793,7 @@ def resolve_coordination_cutoffs(
     diagnostic_plot_outputs: Mapping[tuple[str, str], str | Path] | None = None,
     oh_cutoff: float = 1.27,
     oh_topology_backend: str = "auto",
-    threads: int | None = 1,
+    threads: int | None = None,
     memory_budget_mib: float | None = None,
 ) -> dict[tuple[str, str], CoordinationCutoffResolution]:
     cutoff_smoothing_width_A = _ensure_nonnegative(
@@ -1341,8 +1341,11 @@ def _compute_coordination_values_chunked(
     use_mic = bool(frames) and all(_frame_has_usable_cell(frame) for frame in frames)
 
     tile_bytes = min(32 * MIB, max(64, resolve_resource_policy().memory_budget_bytes // 8))
-    workers = stage_workers('coordination.distances', (frame_count + chunk_size - 1) // chunk_size,
-                            bytes_per_task=max(MIB, min(tile_bytes, pair_count * chunk_size * 64)))
+    workers = stage_workers(
+        "coordination.distances",
+        (frame_count + chunk_size - 1) // chunk_size,
+        bytes_per_task=max(MIB, min(tile_bytes, pair_count * chunk_size * 64)),
+    )
 
     def compute_chunk(item):
         start, frame_chunk = item
@@ -1351,10 +1354,7 @@ def _compute_coordination_values_chunked(
             axis=0,
         )
         neighbor_positions = np.stack(
-            [
-                np.asarray(frame.positions[neighbor_indices], dtype=float)
-                for frame in frame_chunk
-            ],
+            [np.asarray(frame.positions[neighbor_indices], dtype=float) for frame in frame_chunk],
             axis=0,
         )
         result = np.zeros((len(frame_chunk), center_count), dtype=float)
@@ -1362,24 +1362,30 @@ def _compute_coordination_values_chunked(
         neighbor_block = max(1, min(neighbor_count, max_pairs))
         center_block = max(1, min(center_count, max_pairs // neighbor_block))
         if use_mic:
-            cell_lengths = np.stack([np.asarray(np.diag(frame.cell.array), dtype=float)
-                                     for frame in frame_chunk])
+            cell_lengths = np.stack(
+                [np.asarray(np.diag(frame.cell.array), dtype=float) for frame in frame_chunk]
+            )
         for center_start in range(0, center_count, center_block):
             center_stop = min(center_count, center_start + center_block)
             for neighbor_start in range(0, neighbor_count, neighbor_block):
                 neighbor_stop = min(neighbor_count, neighbor_start + neighbor_block)
-                deltas = (center_positions[:, center_start:center_stop, None, :]
-                          - neighbor_positions[:, None, neighbor_start:neighbor_stop, :])
+                deltas = (
+                    center_positions[:, center_start:center_stop, None, :]
+                    - neighbor_positions[:, None, neighbor_start:neighbor_stop, :]
+                )
                 if use_mic:
-                    deltas -= cell_lengths[:, None, None, :] * np.round(deltas / cell_lengths[:, None, None, :])
+                    deltas -= cell_lengths[:, None, None, :] * np.round(
+                        deltas / cell_lengths[:, None, None, :]
+                    )
                 distances = np.linalg.norm(deltas, axis=3)
                 if selection_cache.same_selection:
                     first = max(center_start, neighbor_start)
                     last = min(center_stop, neighbor_stop)
                     diagonal = np.arange(first, last)
                     distances[:, diagonal - center_start, diagonal - neighbor_start] = np.inf
-                weights = _continuous_coordination_weights(distances, cutoff_A=float(cutoff_A),
-                                                           smoothing_width_A=float(smoothing_width_A))
+                weights = _continuous_coordination_weights(
+                    distances, cutoff_A=float(cutoff_A), smoothing_width_A=float(smoothing_width_A)
+                )
                 result[:, center_start:center_stop] += np.sum(weights, axis=2, dtype=float)
         result = result.astype(np.float32)
         return start, result
@@ -1394,10 +1400,15 @@ def _compute_coordination_values_chunked(
             yield start, chunk
 
     coordination = working_array((frame_count, center_count), dtype=np.float32, fill=0)
-    with ProgressBar(desc=f"Computing coordination ({center_count}x{neighbor_count})",
-                     total=frame_count, unit='frame') as progress:
-        for start, result in bounded_map(compute_chunk, inputs(), workers=workers, stage='coordination.distances'):
-            coordination[start:start + len(result)] = result
+    with ProgressBar(
+        desc=f"Computing coordination ({center_count}x{neighbor_count})",
+        total=frame_count,
+        unit="frame",
+    ) as progress:
+        for start, result in bounded_map(
+            compute_chunk, inputs(), workers=workers, stage="coordination.distances"
+        ):
+            coordination[start : start + len(result)] = result
             progress.update(len(result))
     return coordination
 
@@ -1422,8 +1433,12 @@ def _compute_coordination_profile_from_position_profile(
         center_indices = np.asarray(position_profile.atom_indices, dtype=int)
         center_count = len(center_indices)
         coordination = np.full((len(frames), center_count), np.nan)
-        workers = stage_workers('coordination.distances', (len(frames) + 15) // 16,
-                                 bytes_per_task=max(8 * 1024 * 1024, len(frames[0]) ** 2 * 64))
+        workers = stage_workers(
+            "coordination.distances",
+            (len(frames) + 15) // 16,
+            bytes_per_task=max(8 * 1024 * 1024, len(frames[0]) ** 2 * 64),
+        )
+
         def molecular_batch(chunk):
             result = []
             for frame_index, frame in chunk:
@@ -1443,7 +1458,13 @@ def _compute_coordination_profile_from_position_profile(
                 columns = np.searchsorted(center_indices, centers.anchors)
                 result.append((frame_index, columns, values))
             return result
-        for results in bounded_map(molecular_batch, batches(enumerate(frames), 16), workers=workers, stage='coordination.distances'):
+
+        for results in bounded_map(
+            molecular_batch,
+            batches(enumerate(frames), 16),
+            workers=workers,
+            stage="coordination.distances",
+        ):
             for frame_index, columns, values in results:
                 coordination[frame_index, columns] = values
 
@@ -1482,19 +1503,35 @@ def _compute_coordination_profile_from_position_profile(
                 total=len(frames),
                 unit="frame",
             ) as progress:
+
                 def compute_frames(chunk):
-                    return [(index, _compute_coordination_frame_values(
-                        frame, selection_cache=selection_cache,
-                        cutoff_A=float(cutoff_resolution.cutoff_A),
-                        smoothing_width_A=float(cutoff_resolution.smoothing_width_A),
-                    )) for index, frame in chunk]
-                workers = stage_workers('coordination.distances', (len(frames) + 15) // 16,
-                                        bytes_per_task=max(8 * 1024 * 1024, pair_count * 64))
-                for results in bounded_map(compute_frames, batches(enumerate(frames), 16), workers=workers, stage='coordination.distances'):
+                    return [
+                        (
+                            index,
+                            _compute_coordination_frame_values(
+                                frame,
+                                selection_cache=selection_cache,
+                                cutoff_A=float(cutoff_resolution.cutoff_A),
+                                smoothing_width_A=float(cutoff_resolution.smoothing_width_A),
+                            ),
+                        )
+                        for index, frame in chunk
+                    ]
+
+                workers = stage_workers(
+                    "coordination.distances",
+                    (len(frames) + 15) // 16,
+                    bytes_per_task=max(8 * 1024 * 1024, pair_count * 64),
+                )
+                for results in bounded_map(
+                    compute_frames,
+                    batches(enumerate(frames), 16),
+                    workers=workers,
+                    stage="coordination.distances",
+                ):
                     for frame_index, values in results:
                         coordination[frame_index, :] = values
                         progress.update()
-
 
         LOGGER.debug(
             "Computed coordination for %s-%s over %d frame(s) using %s (pair_count=%d, cutoff=%.6g A).",
@@ -1679,7 +1716,7 @@ def compute_coordination_profile(
     cutoff_resolution: CoordinationCutoffResolution,
     oh_cutoff: float = 1.27,
     oh_topology_backend: str = "auto",
-    threads: int | None = 1,
+    threads: int | None = None,
     memory_budget_mib: float | None = None,
 ) -> CoordinationProfile:
     if not frames:
@@ -1755,7 +1792,7 @@ def compute_coordination_profiles(
     cutoff_resolutions: Mapping[tuple[str, str], CoordinationCutoffResolution],
     oh_cutoff: float = 1.27,
     oh_topology_backend: str = "auto",
-    threads: int | None = 1,
+    threads: int | None = None,
     memory_budget_mib: float | None = None,
 ) -> list[CoordinationProfile]:
     """Compute ordered coordination profiles while reusing center trajectories."""
@@ -1783,16 +1820,28 @@ def compute_coordination_profiles(
     if any(is_molecular(label) for pair in resolved_pairs for label in pair):
         resolver = EntityResolver(oh_cutoff=oh_cutoff, oh_topology_backend=oh_topology_backend)
         labels = list(dict.fromkeys(label for pair in resolved_pairs for label in pair))
-        workers = stage_workers('coordination.entities', (len(frames) + 15) // 16,
-                                 bytes_per_task=max(8 * 1024 * 1024, len(frames[0]) * 16 * 256))
+        workers = stage_workers(
+            "coordination.entities",
+            (len(frames) + 15) // 16,
+            bytes_per_task=max(8 * 1024 * 1024, len(frames[0]) * 16 * 256),
+        )
         if workers > 1:
             resolver.select(frames[0], labels, 0)
+
         def select_batch(chunk):
             local = EntityResolver(oh_cutoff=oh_cutoff, oh_topology_backend=oh_topology_backend)
             return [local.select(frame, labels, index) for index, frame in chunk]
-        entity_frames = [entities for chunk in bounded_map(
-            select_batch, batches(enumerate(frames), 16), workers=workers, stage='coordination.entities') for entities in chunk]
 
+        entity_frames = [
+            entities
+            for chunk in bounded_map(
+                select_batch,
+                batches(enumerate(frames), 16),
+                workers=workers,
+                stage="coordination.entities",
+            )
+            for entities in chunk
+        ]
 
     center_species_in_order: list[str] = []
     for species_a, _species_b in resolved_pairs:
@@ -2025,7 +2074,6 @@ def _coordination_profile_hdf5_payload(profile: CoordinationProfile) -> dict[str
     }
 
 
-@timed_stage("writing")
 def save_coordination_profiles(
     profiles: list[CoordinationProfile],
     output: str | Path,

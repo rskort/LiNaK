@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from ._cli_bootstrap import NATIVE_THREAD_ENV_CONFIGURATION as _NATIVE_THREAD_ENV_CONFIGURATION
 
-from .parallel import computation, timed_stage
+from .parallel import computation
 
 from time import perf_counter
 
@@ -58,7 +58,10 @@ from .plot.setting_keys import (
     copy_settings,
 )
 from .plot.gui_session import (
-    PlotGuiSession, capture_session, prepare_session, preparing_session, report_progress,
+    PlotGuiSession,
+    capture_session,
+    preparing_session,
+    report_progress,
 )
 from .plot.settings_validation import validate_current_plot_settings, validate_source_descriptor
 from .plot.profile_loading import (
@@ -624,13 +627,6 @@ def _build_position_species_options_from_headers(
     return options
 
 
-def _position_enabled_species_set(value: Any) -> set[str] | None:
-    if not isinstance(value, (list, tuple, set)):
-        return None
-    enabled = {str(item).strip() for item in value if str(item).strip()}
-    return enabled
-
-
 def _series_descriptors_are_entity_expanded(
     series_descriptors: list[dict[str, Any]] | None,
 ) -> bool:
@@ -714,7 +710,10 @@ def _raise_or_warn_for_plot_complexity(
     estimate: _PlotComplexityEstimate,
     *,
     interactive_gui: bool,
+    viewport_reduced: bool = False,
 ) -> None:
+    if viewport_reduced and estimate.series_count <= _GUI_COMPLEXITY_MAX_SERIES:
+        return
     if not estimate.exceeds_limits:
         return
     message = _format_plot_complexity_message(estimate, interactive_gui=interactive_gui)
@@ -869,8 +868,6 @@ _PERSISTED_PLOT_SETTING_OPTION_FLAGS = {
 }
 
 
-
-
 def _project_pyproject_path() -> Path:
     return Path(__file__).resolve().parents[2] / "pyproject.toml"
 
@@ -966,9 +963,11 @@ def configure_logging(level: str = "INFO", log_file: str | None = None) -> None:
         bool(getattr(sys.stderr, "isatty", lambda: False)()) and "NO_COLOR" not in os.environ
     )
 
-    console_handler = _ProgressAwareStreamHandler(sys.stderr)
-    console_handler.setFormatter(_LiNaKConsoleFormatter(use_color=supports_color))
-    handlers: list[logging.Handler] = [console_handler]
+    handlers: list[logging.Handler] = []
+    if sys.stderr is not None:
+        console_handler = _ProgressAwareStreamHandler(sys.stderr)
+        console_handler.setFormatter(_LiNaKConsoleFormatter(use_color=supports_color))
+        handlers.append(console_handler)
 
     if log_file:
         log_path = Path(log_file).expanduser().resolve()
@@ -1077,7 +1076,6 @@ def _add_atom_alias_option(parser: argparse.ArgumentParser) -> None:
     )
 
 
-@timed_stage("loading")
 def _read_trajectory_with_optional_atom_aliases(
     read_trajectory_func: Any, path: Any, args: argparse.Namespace
 ):
@@ -1087,7 +1085,6 @@ def _read_trajectory_with_optional_atom_aliases(
     return read_trajectory_func(path)
 
 
-@timed_stage("loading")
 def _open_compute_trajectory(args: argparse.Namespace, *, analysis_name: str):
     from .trajectory.execution import (
         TrajectoryExecutionOptions,
@@ -1195,12 +1192,16 @@ def _log_dry_run_plan(title: str, lines: list[str]) -> None:
     if title.startswith("compute "):
         from .parallel import current_execution
         from .runtime_resources import detect_cpu_count, resolve_resource_policy
+
         execution = current_execution()
         policy = resolve_resource_policy(execution.memory_budget_mib if execution else None)
-        LOGGER.info("CPU budget: %d available; requested=%s; memory=%.1f MiB. "
-                    "Workers are selected per stage; unbenchmarked stages use conservative defaults.",
-                    detect_cpu_count(), execution.threads if execution else "auto",
-                    policy.memory_budget_mib)
+        LOGGER.info(
+            "CPU budget: %d available; requested=%s; memory=%.1f MiB. "
+            "Workers are selected automatically from the allocation, workload and memory budget.",
+            detect_cpu_count(),
+            execution.threads if execution else "auto",
+            policy.memory_budget_mib,
+        )
 
 
 def _log_wrapped_info(message: str, *, width: int | None = None) -> None:
@@ -1834,7 +1835,15 @@ def _coordination_component_from_public_args(args: argparse.Namespace) -> str:
 
 
 def _orientation_component_from_public_args(args: argparse.Namespace) -> str:
-    if any(getattr(args, name, None) is not None for name in ("orientation_heatmap_kind", "orientation_heatmap_quantity", "orientation_heatmap_x_axis", "orientation_heatmap_y_axis")):
+    if any(
+        getattr(args, name, None) is not None
+        for name in (
+            "orientation_heatmap_kind",
+            "orientation_heatmap_quantity",
+            "orientation_heatmap_x_axis",
+            "orientation_heatmap_y_axis",
+        )
+    ):
         return "heatmap"
     view_type = _public_plot_view_type(getattr(args, "plot_view_type", None))
     from .plot.data_contract import PLOT_VIEW_2D_HEATMAP
@@ -2350,8 +2359,18 @@ def _position_plot_dataset_names(args: argparse.Namespace) -> tuple[str, ...]:
     if resolved.is_projection:
         names.update(("frame_index", "time_ps"))
     if resolved.is_projection and _effective_interface_alignments(args):
-        names.update(("x_A", "y_A", "z_A", "interface_side", "cell_matrices_angstrom",
-                      "cell_origins_angstrom", "cell_pbc", "periodic_crossings"))
+        names.update(
+            (
+                "x_A",
+                "y_A",
+                "z_A",
+                "interface_side",
+                "cell_matrices_angstrom",
+                "cell_origins_angstrom",
+                "cell_pbc",
+                "periodic_crossings",
+            )
+        )
     return tuple(sorted(names))
 
 
@@ -2749,8 +2768,17 @@ def _coordination_series_labels_for_profile(profile: Any) -> list[str]:
 
 def _position_side_column(profile: Any, column: int) -> dict[str, Any]:
     """Keep the side masks and seam flags aligned with a selected atom column."""
-    return {name: None if getattr(profile, name, None) is None else np.asarray(getattr(profile, name))[:, [column]]
-            for name in ("distance_to_top_surface", "distance_to_bottom_surface", "interface_side", "periodic_crossings")}
+    return {
+        name: None
+        if getattr(profile, name, None) is None
+        else np.asarray(getattr(profile, name))[:, [column]]
+        for name in (
+            "distance_to_top_surface",
+            "distance_to_bottom_surface",
+            "interface_side",
+            "periodic_crossings",
+        )
+    }
 
 
 def _split_position_profile_into_atom_series(profile: Any) -> list[Any]:
@@ -3449,6 +3477,22 @@ def _build_density_profile_filter_options(
         payload["density_view_types"] = ["heatmap_2d"]
     elif available_modes:
         payload["density_view_types"] = ["line_1d"]
+    source_profiles = []
+    preferred_kind = "grid_3d_sparse" if grid_sources else "heatmap_2d"
+    for source, source_payloads in raw_payloads_by_source:
+        for index, source_payload in enumerate(source_payloads):
+            metadata = dict(source_payload.get("metadata", {}))
+            if metadata.get("profile_kind") != preferred_kind:
+                continue
+            profile_index = int(metadata.get("profile_index", index))
+            source_profiles.append(
+                {
+                    "value": f"{Path(source).expanduser().resolve()}#{profile_index}",
+                    "label": f"{metadata.get('species', 'Density')} ? {Path(str(metadata.get('origin_hdf5_path') or source)).name} ({profile_index + 1})",
+                }
+            )
+    if source_profiles:
+        payload["density_heatmap_source_options"] = source_profiles
     return payload or None
 
 
@@ -3487,19 +3531,9 @@ def _density_surface_representation_mode(
     filter_options: Mapping[str, Any] | None,
     axis: str | None,
 ) -> str:
-    """Resolve the coordinate owned by a symmetric surface representation."""
+    """Preserve the selected coordinate independently of interface representation."""
 
-    view = str(interface_view or "folded").strip().lower() or "folded"
-    options = dict(filter_options or {})
-    capabilities = {
-        str(value).strip().lower() for value in options.get("surface_view_capabilities", [])
-    }
-    symmetric = str(options.get("surface_layout_resolved") or "").lower() == "symmetric"
-    symmetric = symmetric or {"top", "bottom"}.issubset(capabilities)
-    if view == "full":
-        return str(options.get("surface_axis") or axis or "z").strip().lower()
-    if symmetric and view in {"folded", "top", "bottom", "all"}:
-        return "distance"
+    # Interface representation must not replace the profile coordinate.
     return requested_mode
 
 
@@ -3998,17 +4032,27 @@ def _load_orientation_plot_profiles(
     view_id = _canonical_mapping_view_id(getattr(mapping, "view_type_id", None))
     fixed = {} if mapping is None else dict(getattr(mapping, "fixed_values", {}) or {})
     from .plot.mappings.orientation_mapping import orientation_view_mapping_to_plot_options
-    orientation_options = {} if mapping is None else orientation_view_mapping_to_plot_options(mapping)
+
+    orientation_options = (
+        {} if mapping is None else orientation_view_mapping_to_plot_options(mapping)
+    )
     spatial = orientation_options.get("orientation_heatmap_kind") == "spatial" or bool(
-        fixed.get("orientation_heatmap_x_axis") or fixed.get("orientation_heatmap_y_axis"))
+        fixed.get("orientation_heatmap_x_axis") or fixed.get("orientation_heatmap_y_axis")
+    )
     line_axis = (
-        str((getattr(args, "orientation_line_x_axis", None) if args is not None else None) or "distance")
+        str(
+            (getattr(args, "orientation_line_x_axis", None) if args is not None else None)
+            or "distance"
+        )
         .strip()
         .lower()
         or "distance"
     )
     heatmap_x_axis = (
-        str((getattr(args, "orientation_heatmap_x_axis", None) if args is not None else None) or "distance")
+        str(
+            (getattr(args, "orientation_heatmap_x_axis", None) if args is not None else None)
+            or "distance"
+        )
         .strip()
         .lower()
         or "distance"
@@ -4030,7 +4074,9 @@ def _load_orientation_plot_profiles(
         if args is not None
         else False
     )
-    needs_grid = needs_grid or (view_id == "plot_2d_heatmap" and (spatial or heatmap_x_axis != "distance"))
+    needs_grid = needs_grid or (
+        view_id == "plot_2d_heatmap" and (spatial or heatmap_x_axis != "distance")
+    )
     needs_grid = needs_grid or (view_id != "plot_2d_heatmap" and line_axis != "distance")
 
     base_names = {
@@ -4086,7 +4132,9 @@ def _load_orientation_plot_profiles(
                 "full_count_azimuthal_valid",
             )
         )
-    angle = str(orientation_options.get("angle") or (getattr(args, "angle", "polar") if args else "polar")).lower()
+    angle = str(
+        orientation_options.get("angle") or (getattr(args, "angle", "polar") if args else "polar")
+    ).lower()
     if view_id == "plot_2d_heatmap" and not spatial:
         base_names.add("heatmap_azimuthal" if angle == "azimuthal" else "heatmap_polar")
 
@@ -4099,7 +4147,8 @@ def _load_orientation_plot_profiles(
         dataset_names.update(
             name
             for name in inventory_names
-            if "_resampling_" in name or any(
+            if "_resampling_" in name
+            or any(
                 name.endswith(suffix)
                 for suffix in (
                     "_point_count",
@@ -4109,18 +4158,28 @@ def _load_orientation_plot_profiles(
                     "_block_n",
                     "_block_std",
                     "_block_sem",
-                    "_resampling_numerator", "_resampling_denominator", "_resampling_lengths",
-                    "_resampling_estimator", "_resampling_unit", "_sampling_unit",
-                    "_resampling_median_values", "_resampling_median_offsets",
+                    "_resampling_numerator",
+                    "_resampling_denominator",
+                    "_resampling_lengths",
+                    "_resampling_estimator",
+                    "_resampling_unit",
+                    "_sampling_unit",
+                    "_resampling_median_values",
+                    "_resampling_median_offsets",
                 )
             )
         )
         if needs_grid:
-            dataset_names.update(name for name in inventory_names if name.startswith(("grid_", "orientation_density_")))
+            dataset_names.update(
+                name
+                for name in inventory_names
+                if name.startswith(("grid_", "orientation_density_"))
+            )
         # Surface diagnostics are small and required to retain capability and
         # interface labels in the view-complete profile.
         dataset_names.update(name for name in inventory_names if name.startswith("surface_"))
         from .analysis.orientation_cache import load_gui_orientation_profiles
+
         profiles = load_gui_orientation_profiles(
             source,
             [int(header.get("profile_index", index)) for index, header in enumerate(headers)],
@@ -5988,8 +6047,11 @@ def _add_plot_common_options(parser: argparse.ArgumentParser) -> None:
         help="Grid alpha transparency (default: 0.35)",
     )
 
-    parser.add_argument("--reference-diagnostics", action="store_true",
-        help="Render the persisted potential-reference diagnostic figure instead of the summary plot (potential HDF5 only).")
+    parser.add_argument(
+        "--reference-diagnostics",
+        action="store_true",
+        help="Render the persisted potential-reference diagnostic figure instead of the summary plot (potential HDF5 only).",
+    )
 
 
 def _add_plot_source_options(parser: argparse.ArgumentParser, *, help_text: str) -> None:
@@ -6378,14 +6440,34 @@ def _add_orientation_plot_options(
             default="average",
             help=argparse.SUPPRESS,
         )
-    group.add_argument("--heatmap-kind", dest="orientation_heatmap_kind", choices=["distribution", "spatial"], default=None,
-        help="2D orientation representation: distance/cosine distribution (default) or spatial map.")
-    group.add_argument("--heatmap-quantity", dest="orientation_heatmap_quantity", choices=["average", "density", "density-weighted"], default=None,
-        help="Color quantity for spatial orientation maps (default: average).")
-    group.add_argument("--heatmap-x-axis", dest="orientation_heatmap_x_axis", choices=["x", "y", "z", "distance"], default=None,
-        help="Horizontal coordinate for spatial orientation maps (default: x).")
-    group.add_argument("--heatmap-y-axis", dest="orientation_heatmap_y_axis", choices=["x", "y", "z", "distance"], default=None,
-        help="Vertical coordinate for spatial orientation maps (default: y).")
+    group.add_argument(
+        "--heatmap-kind",
+        dest="orientation_heatmap_kind",
+        choices=["distribution", "spatial"],
+        default=None,
+        help="2D orientation representation: distance/cosine distribution (default) or spatial map.",
+    )
+    group.add_argument(
+        "--heatmap-quantity",
+        dest="orientation_heatmap_quantity",
+        choices=["average", "density", "density-weighted"],
+        default=None,
+        help="Color quantity for spatial orientation maps (default: average).",
+    )
+    group.add_argument(
+        "--heatmap-x-axis",
+        dest="orientation_heatmap_x_axis",
+        choices=["x", "y", "z", "distance"],
+        default=None,
+        help="Horizontal coordinate for spatial orientation maps (default: x).",
+    )
+    group.add_argument(
+        "--heatmap-y-axis",
+        dest="orientation_heatmap_y_axis",
+        choices=["x", "y", "z", "distance"],
+        default=None,
+        help="Vertical coordinate for spatial orientation maps (default: y).",
+    )
     group.add_argument(
         "--angle",
         choices=["polar", "azimuthal"],
@@ -7051,7 +7133,12 @@ def _default_series_family_colors(
     resolved: list[str] = []
     for index, descriptor in enumerate(target_items):
         family = _family_id(descriptor, index)
-        resolved.append(family_colors.get(family, palette[index % len(palette)]))
+        resolved.append(
+            str(
+                descriptor.get("default_color")
+                or family_colors.get(family, palette[index % len(palette)])
+            )
+        )
 
     if len(resolved) == count:
         return resolved
@@ -7326,9 +7413,12 @@ def _apply_effective_series_settings(
     if uncertainty is not None and not getattr(args, "_uncertainty_cli_applied", False):
         config = {
             "enabled": uncertainty != "off",
-            "stat": {"estimate": "block_ci", "mean": "block_ci", "variability": "sample_std", "off": "block_ci"}.get(
-                uncertainty, uncertainty
-            ),
+            "stat": {
+                "estimate": "block_ci",
+                "mean": "block_ci",
+                "variability": "sample_std",
+                "off": "block_ci",
+            }.get(uncertainty, uncertainty),
             "confidence": args.uncertainty_confidence,
             "resamples": args.uncertainty_resamples,
             "seed": args.uncertainty_seed,
@@ -7829,7 +7919,9 @@ def _build_density_gui_context(
         )
         or {}
     )
-    filter_options["interface_references"] = _interface_reference_options(headers_by_source, "density")
+    filter_options["interface_references"] = _interface_reference_options(
+        headers_by_source, "density"
+    )
     selected_view_type = _density_selected_view_type(args, filter_options)
     resolved_density_mapping = resolve_density_plot_mapping(
         mapping=_coerce_runtime_view_mapping(getattr(args, "view_mapping", None)),
@@ -7979,10 +8071,6 @@ def _build_density_gui_context(
     logical_descriptor_segments = _deduplicate_density_descriptor_segments_by_species(
         logical_descriptor_segments
     )
-    logical_descriptor_segments = _filter_density_descriptor_segments_by_enabled_species(
-        logical_descriptor_segments,
-        getattr(args, "density_enabled_species", None),
-    )
     render_descriptor_segments = _resolve_density_render_descriptor_segments(
         logical_descriptor_segments,
         axis=getattr(args, "axis", None),
@@ -8060,7 +8148,9 @@ def _build_density_gui_logical_context(
         )
         or {}
     )
-    filter_options["interface_references"] = _interface_reference_options(headers_by_source, "density")
+    filter_options["interface_references"] = _interface_reference_options(
+        headers_by_source, "density"
+    )
     selected_view_type = _density_selected_view_type(args, filter_options)
     resolved_density_mapping = resolve_density_plot_mapping(
         mapping=_coerce_runtime_view_mapping(getattr(args, "view_mapping", None)),
@@ -8124,10 +8214,6 @@ def _build_density_gui_logical_context(
     )
     logical_descriptor_segments = _deduplicate_density_descriptor_segments_by_species(
         logical_descriptor_segments
-    )
-    logical_descriptor_segments = _filter_density_descriptor_segments_by_enabled_species(
-        logical_descriptor_segments,
-        getattr(args, "density_enabled_species", None),
     )
     logical_descriptors = _flatten_descriptor_segments(logical_descriptor_segments)
     fallback_labels_by_source = [
@@ -8574,18 +8660,22 @@ def _interface_reference_options(headers_by_source, analysis):
             identifier = str(record.get("reference_id") or "")
             if not identifier:
                 continue
-            entry = records.setdefault(identifier, {
-                "metadata": {"interface_reference": dict(record)},
-                "source_path": str(Path(source).expanduser().resolve()),
-                "label": f"{Path(source).name} ({str(record.get('axis', 'z')).upper()} surface)",
-                "can_align": analysis in {"position", "orientation"},
-                "resolution": None,
-            })
+            entry = records.setdefault(
+                identifier,
+                {
+                    "metadata": {"interface_reference": dict(record)},
+                    "source_path": str(Path(source).expanduser().resolve()),
+                    "label": f"{Path(source).name} ({str(record.get('axis', 'z')).upper()} surface)",
+                    "can_align": analysis in {"position", "orientation"},
+                    "resolution": None,
+                },
+            )
             if header.get("profile_kind") == "grid_3d_sparse":
                 entry["can_align"] = True
                 entry["resolution"] = header.get("grid_bin_width_A") or header.get("grid_bin_width")
             if analysis == "orientation":
                 from .analysis.orientation_spatial import alignment_capability_from_header
+
                 can_align, reason = alignment_capability_from_header(header)
                 entry["can_align"] = entry["can_align"] and can_align
                 entry["resolution"] = header.get("orientation_spatial_grid_resolution_A")
@@ -8597,8 +8687,104 @@ def _interface_reference_options(headers_by_source, analysis):
 
 
 def _effective_interface_alignments(args):
-    return ({} if str(getattr(args, "interface_view", "folded")).strip().lower() == "full"
-            else getattr(args, "interface_alignments", None) or {})
+    return (
+        {}
+        if str(getattr(args, "interface_view", "folded")).strip().lower() == "full"
+        else getattr(args, "interface_alignments", None) or {}
+    )
+
+
+def _density_mask_descriptors(segments, filter_options, args):
+    """One independently styled mask per source profile, filtered by Mapping species."""
+    from .analysis.common import species_mapping_label
+    from .plot.plotting import default_series_colors
+
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for segment in segments:
+        for descriptor in segment:
+            species = species_mapping_label(_density_descriptor_species(descriptor))
+            groups.setdefault(species, []).append(dict(descriptor))
+    species_order = [
+        str(option["value"]) for option in filter_options.get("density_species_options", [])
+    ]
+    species_order.extend(species for species in groups if species not in species_order)
+    colors = dict(zip(species_order, default_series_colors(max(1, len(species_order)))))
+    labels = {
+        option["value"]: option["label"]
+        for option in filter_options.get("density_species_options", [])
+    }
+    result = []
+    for species, contributors in groups.items():
+        for contributor in contributors:
+            path = Path(contributor["load_source_path"])
+            try:
+                stat = path.stat()
+                state: tuple[str, int | None, int | None] = (
+                    str(path.resolve()),
+                    stat.st_mtime_ns,
+                    stat.st_size,
+                )
+            except OSError:
+                state = (str(path), None, None)
+            series_id = (
+                f"density-mask:{species}"
+                if len(contributors) == 1
+                else f"density-mask:{contributor['series_id']}"
+            )
+            label = labels.get(species, species)
+            if len(contributors) > 1:
+                label = f"{label} ? {contributor.get('source_name') or path.name}"
+            result.append(
+                {
+                    **contributor,
+                    "series_id": series_id,
+                    "source_series_id": series_id,
+                    "default_label": label,
+                    "density_species": species,
+                    "default_color": colors[species],
+                    "density_heatmap_sources": [contributor],
+                    "density_grid_slice_key": json.dumps(
+                        [(state, _gui_descriptor_profile_cache_key(contributor))],
+                        default=str,
+                        sort_keys=True,
+                    ),
+                }
+            )
+    return [result]
+
+
+def _average_stored_density_heatmaps(profiles, species):
+    """Frame-weighted mean of stored fields with compatible spatial bins."""
+    first = profiles[0]
+    for profile in profiles[1:]:
+        if (
+            profile.plane_axes != first.plane_axes
+            or profile.distance_mode != first.distance_mode
+            or profile.units != first.units
+            or not np.array_equal(profile.x_bin_edges, first.x_bin_edges)
+            or not np.array_equal(profile.y_bin_edges, first.y_bin_edges)
+        ):
+            raise ValueError(
+                f"{species}: stored heatmap sources must have matching axes, units and bins; use 3D grids to combine different bins."
+            )
+    total = sum(p.n_frames for p in profiles)
+    weights = [p.n_frames / max(1, total) for p in profiles]
+    arrays = {}
+    for key in (
+        "density",
+        "number_density",
+        "top_density",
+        "bottom_density",
+        "top_number_density",
+        "bottom_number_density",
+    ):
+        values = [getattr(profile, key) for profile in profiles]
+        arrays[key] = (
+            sum(w * value for w, value in zip(weights, values))
+            if all(value is not None for value in values)
+            else None
+        )
+    return replace(first, species=species, n_frames=total, **arrays)
 
 
 def _build_density_gui_lazy_catalog(
@@ -8636,7 +8822,9 @@ def _build_density_gui_lazy_catalog(
         )
         or {}
     )
-    filter_options["interface_references"] = _interface_reference_options(headers_by_source, "density")
+    filter_options["interface_references"] = _interface_reference_options(
+        headers_by_source, "density"
+    )
     selected_view_type = _density_selected_view_type(args, filter_options)
     resolved_density_mapping = resolve_density_plot_mapping(
         mapping=_coerce_runtime_view_mapping(getattr(args, "view_mapping", None)),
@@ -8724,15 +8912,11 @@ def _build_density_gui_lazy_catalog(
             if source_grid_descriptors:
                 grid_descriptors.append(source_grid_descriptors)
         grid_descriptors = _deduplicate_density_descriptor_segments_by_species(grid_descriptors)
-        active_2d_species = _density_2d_single_species_from_segments(
-            grid_descriptors,
-            getattr(args, "density_enabled_species", None),
-        )
-        grid_descriptors = _filter_density_descriptor_segments_to_single_species(
-            grid_descriptors,
-            active_2d_species,
-        )
-        if grid_descriptors:
+        if any(
+            str(header.get("profile_kind") or "") == "grid_3d_sparse"
+            for _source, headers in headers_by_source
+            for header in headers
+        ):
 
             def _load_grid_heatmap_profiles(descriptors: list[dict[str, Any]]) -> list[Any]:
                 if not descriptors:
@@ -8915,6 +9099,14 @@ def _build_density_gui_lazy_catalog(
                 )
                 return combined_profiles
 
+            mask_descriptors = _density_mask_descriptors(grid_descriptors, filter_options, args)
+
+            def _load_grid_masks(descriptors):
+                return [
+                    _load_grid_heatmap_profiles(descriptor["density_heatmap_sources"])[0]
+                    for descriptor in descriptors
+                ]
+
             return _LazyGuiSeriesCatalog(
                 sources=list(sources),
                 plot_source_label=sources[0] if len(sources) == 1 else "multi_source_density",
@@ -8941,10 +9133,10 @@ def _build_density_gui_lazy_catalog(
                     "heatmap_colorbar_shrink": getattr(args, "heatmap_colorbar_shrink", None),
                     "heatmap_colorbar_aspect": getattr(args, "heatmap_colorbar_aspect", None),
                 },
-                descriptor_segments_by_source=grid_descriptors,
+                descriptor_segments_by_source=mask_descriptors,
                 default_series_labels=[
                     str(descriptor.get("default_label") or "")
-                    for segment in grid_descriptors
+                    for segment in mask_descriptors
                     for descriptor in segment
                 ],
                 profile_filter_options={
@@ -8968,8 +9160,7 @@ def _build_density_gui_lazy_catalog(
                         ["distance", "y"],
                     ],
                 },
-                load_profiles=_load_grid_heatmap_profiles,
-                combined_profile_loader=True,
+                load_profiles=_load_grid_masks,
                 _active_profiles_by_series_id=(
                     active_profiles_by_series_id if active_profiles_by_series_id is not None else {}
                 ),
@@ -8999,51 +9190,62 @@ def _build_density_gui_lazy_catalog(
             ]
             if not matching_headers:
                 continue
-            header = matching_headers[0]
-            selected_descriptors.append(
-                [
-                    {
-                        "series_id": _profile_uid_from_payload(
-                            {"metadata": header},
-                            fallback_prefix="density_heatmap",
-                            index=int(header.get("profile_index", 0)),
-                        ),
-                        "source_kind": "source",
-                        "source_series_id": _profile_uid_from_payload(
-                            {"metadata": header},
-                            fallback_prefix="density_heatmap",
-                            index=int(header.get("profile_index", 0)),
-                        ),
-                        "is_generated": False,
-                        "source_index": 0,
-                        "series_index": 0,
-                        "source_name": Path(str(header.get("origin_hdf5_path") or source)).name
-                        or str(source),
-                        "source_directory": str(
-                            Path(str(header.get("origin_hdf5_path") or source)).expanduser().parent
-                        ),
-                        "source_path": str(
-                            Path(str(header.get("origin_hdf5_path") or source)).expanduser()
-                        ),
-                        "load_source_path": str(Path(source).expanduser()),
-                        "default_label": f"{str(header.get('species') or 'UNKNOWN')} {str(header.get('plane') or 'xy').upper()}",
-                        "density_species": str(header.get("species") or "UNKNOWN"),
-                        "profile_index": int(header.get("profile_index", 0)),
-                        "profile_uid": _profile_uid_from_payload(
-                            {"metadata": header},
-                            fallback_prefix="density_heatmap",
-                            index=int(header.get("profile_index", 0)),
-                        ),
-                    }
+            requested_axes = (grid_x_axis, grid_y_axis)
+            plane_headers = [
+                header
+                for header in matching_headers
+                if tuple(header.get("plane_axes") or tuple(str(header.get("plane") or "xy")))
+                == requested_axes
+            ]
+            if not plane_headers and not (
+                getattr(args, "density_2d_x_axis", None) or getattr(args, "density_2d_y_axis", None)
+            ):
+                first_plane = matching_headers[0].get("plane")
+                plane_headers = [
+                    header for header in matching_headers if header.get("plane") == first_plane
                 ]
-            )
-            break
+            for header in plane_headers:
+                selected_descriptors.append(
+                    [
+                        {
+                            "series_id": _profile_uid_from_payload(
+                                {"metadata": header},
+                                fallback_prefix="density_heatmap",
+                                index=int(header.get("profile_index", 0)),
+                            ),
+                            "source_kind": "source",
+                            "source_series_id": _profile_uid_from_payload(
+                                {"metadata": header},
+                                fallback_prefix="density_heatmap",
+                                index=int(header.get("profile_index", 0)),
+                            ),
+                            "is_generated": False,
+                            "source_index": 0,
+                            "series_index": 0,
+                            "source_name": Path(str(header.get("origin_hdf5_path") or source)).name
+                            or str(source),
+                            "source_directory": str(
+                                Path(str(header.get("origin_hdf5_path") or source))
+                                .expanduser()
+                                .parent
+                            ),
+                            "source_path": str(
+                                Path(str(header.get("origin_hdf5_path") or source)).expanduser()
+                            ),
+                            "load_source_path": str(Path(source).expanduser()),
+                            "default_label": f"{str(header.get('species') or 'UNKNOWN')} {str(header.get('plane') or 'xy').upper()}",
+                            "density_species": str(header.get("species") or "UNKNOWN"),
+                            "profile_index": int(header.get("profile_index", 0)),
+                            "profile_uid": _profile_uid_from_payload(
+                                {"metadata": header},
+                                fallback_prefix="density_heatmap",
+                                index=int(header.get("profile_index", 0)),
+                            ),
+                        }
+                    ]
+                )
         selected_descriptors = _deduplicate_density_descriptor_segments_by_species(
             selected_descriptors
-        )
-        selected_descriptors = _filter_density_descriptor_segments_by_enabled_species(
-            selected_descriptors,
-            getattr(args, "density_enabled_species", None),
         )
 
         def _load_heatmap_profiles(descriptors: list[dict[str, Any]]) -> list[Any]:
@@ -9061,6 +9263,17 @@ def _build_density_gui_lazy_catalog(
                     )
                 )
             return loaded
+
+        mask_descriptors = _density_mask_descriptors(selected_descriptors, filter_options, args)
+
+        def _load_stored_masks(descriptors):
+            return [
+                _average_stored_density_heatmaps(
+                    _load_heatmap_profiles(descriptor["density_heatmap_sources"]),
+                    descriptor["density_species"],
+                )
+                for descriptor in descriptors
+            ]
 
         return _LazyGuiSeriesCatalog(
             sources=list(sources),
@@ -9084,10 +9297,10 @@ def _build_density_gui_lazy_catalog(
                 "heatmap_colorbar_shrink": getattr(args, "heatmap_colorbar_shrink", None),
                 "heatmap_colorbar_aspect": getattr(args, "heatmap_colorbar_aspect", None),
             },
-            descriptor_segments_by_source=selected_descriptors,
+            descriptor_segments_by_source=mask_descriptors,
             default_series_labels=[
                 str(descriptor.get("default_label") or "")
-                for segment in selected_descriptors
+                for segment in mask_descriptors
                 for descriptor in segment
             ],
             profile_filter_options={
@@ -9099,7 +9312,7 @@ def _build_density_gui_lazy_catalog(
                     default_density_heatmap_plot_data_contract()
                 ),
             },
-            load_profiles=_load_heatmap_profiles,
+            load_profiles=_load_stored_masks,
             _active_profiles_by_series_id=(
                 active_profiles_by_series_id if active_profiles_by_series_id is not None else {}
             ),
@@ -9124,10 +9337,6 @@ def _build_density_gui_lazy_catalog(
         **filter_options,
         **(logical_filter_options or {}),
     }
-    logical_descriptor_segments = _filter_density_descriptor_segments_by_enabled_species(
-        logical_descriptor_segments,
-        getattr(args, "density_enabled_species", None),
-    )
     descriptor_segments = _resolve_density_render_descriptor_segments(
         logical_descriptor_segments,
         axis=getattr(args, "axis", None),
@@ -9295,6 +9504,7 @@ def _build_rdf_gui_lazy_catalog(
 
     def _load_profiles(descriptors: list[dict[str, Any]]) -> list[Any]:
         from .analysis.statistics import statistics_suffixes
+
         loaded_by_id: dict[str, Any] = {}
         for load_source_path, source_descriptors in _group_descriptors_by_load_source(descriptors):
             indices = [int(descriptor["profile_index"]) for descriptor in source_descriptors]
@@ -9356,9 +9566,6 @@ def _build_position_gui_lazy_catalog(
         sources=sources,
         analysis="position",
     )
-    enabled_position_species = _position_enabled_species_set(
-        getattr(args, "position_enabled_species", None)
-    )
     position_species_options = _build_position_species_options_from_headers(headers_by_source)
     prefix_source_labels = _should_prefix_combined_source_labels(
         sources=sources,
@@ -9401,11 +9608,6 @@ def _build_position_gui_lazy_catalog(
                 normalized_resolved_species = _normalize_position_species(resolved_species)
             except ValueError:
                 normalized_resolved_species = resolved_species
-            if (
-                enabled_position_species is not None
-                and normalized_resolved_species not in enabled_position_species
-            ):
-                continue
             if wanted_species is not None and wanted_species != "ALL":
                 if normalized_resolved_species != wanted_species:
                     continue
@@ -9836,7 +10038,7 @@ def _build_coordination_gui_lazy_catalog(
         return [loaded_by_id[str(descriptor["series_id"])] for descriptor in descriptors]
 
     reference_profile = None
-    for source, headers in ([] if preparing_session() else filtered_headers_by_source):
+    for source, headers in [] if preparing_session() else filtered_headers_by_source:
         if not headers:
             continue
         source_path = Path(source).expanduser().resolve()
@@ -9911,7 +10113,8 @@ def _build_potential_gui_context(
     for source_path in resolved_sources:
         plot_profiles, summary = (
             load_potential_plot_profiles(source_path, _metadata_only=True)
-            if preparing_session() else load_potential_plot_profiles(source_path)
+            if preparing_session()
+            else load_potential_plot_profiles(source_path)
         )
         total_rows += int(summary.get("total_rows") or 0)
         complete_rows += int(summary.get("complete_rows") or 0)
@@ -10067,27 +10270,51 @@ def _build_orientation_gui_context(
         else:
             reference_contract = line_contract
     from .analysis.orientation_spatial import density_capability_from_header
+
     # Header capabilities remain available while line/distribution loading stays lazy.
-    source_headers = read_analysis_profile_headers_by_source(sources=sources, analysis="orientation")
+    source_headers = read_analysis_profile_headers_by_source(
+        sources=sources, analysis="orientation"
+    )
     orientation_headers = [header for _source, headers in source_headers for header in headers]
-    spatial_capabilities = [density_capability_from_header(header) for header in orientation_headers]
+    spatial_capabilities = [
+        density_capability_from_header(header) for header in orientation_headers
+    ]
     sparse_available = bool(orientation_headers) and all(
-        "grid_entity_sum" in header.get("dataset_inventory", {}) for header in orientation_headers)
-    if any("grid_entity_sum" in header.get("dataset_inventory", {}) for header in orientation_headers) and reference_profile is not None and reference_profile.sparse_grid is None:
+        "grid_entity_sum" in header.get("dataset_inventory", {}) for header in orientation_headers
+    )
+    if (
+        any(
+            "grid_entity_sum" in header.get("dataset_inventory", {})
+            for header in orientation_headers
+        )
+        and reference_profile is not None
+        and reference_profile.sparse_grid is None
+    ):
         heatmap_contract = default_orientation_heatmap_plot_data_contract()
     for header in orientation_headers:
         for axis_id, bounds in header.get("orientation_spatial_axis_ranges_A", {}).items():
             _merge_orientation_axis_range(axis_id, bounds)
-    spatial_density_available = bool(spatial_capabilities) and all(ok for ok, _ in spatial_capabilities)
-    if reference_contract is not None and _canonical_mapping_view_id(getattr(resolved_mapping, "view_type_id", None)) == "plot_2d_heatmap":
+    spatial_density_available = bool(spatial_capabilities) and all(
+        ok for ok, _ in spatial_capabilities
+    )
+    if (
+        reference_contract is not None
+        and _canonical_mapping_view_id(getattr(resolved_mapping, "view_type_id", None))
+        == "plot_2d_heatmap"
+    ):
         reference_contract = heatmap_contract
     spatial_density_reason = next((reason for ok, reason in spatial_capabilities if not ok), "")
     spatial_source_capabilities = {
-        identifier: {"sparse": "grid_entity_sum" in header.get("dataset_inventory", {}),
-                     "density": ok, "reason": reason}
+        identifier: {
+            "sparse": "grid_entity_sum" in header.get("dataset_inventory", {}),
+            "density": ok,
+            "reason": reason,
+        }
         for identifier, header, (ok, reason) in zip(
             [identifier for segment in series_id_segments_by_source for identifier in segment],
-            orientation_headers, spatial_capabilities)
+            orientation_headers,
+            spatial_capabilities,
+        )
     }
     return _GuiPlotRenderContext(
         profile=plot_profiles,
@@ -10153,10 +10380,16 @@ def _build_orientation_gui_context(
             "orientation_spatial_source_capabilities": spatial_source_capabilities,
             "orientation_default_axis_bin_widths_A": orientation_axis_bin_widths,
             **_surface_view_filter_options(
-                reference_profile if reference_profile is not None else (orientation_headers[0] if orientation_headers else None),
-                full_supported=bool(orientation_headers) and (
+                reference_profile
+                if reference_profile is not None
+                else (orientation_headers[0] if orientation_headers else None),
+                full_supported=bool(orientation_headers)
+                and (
                     getattr(reference_profile, "full_bin_edges", None) is not None
-                    or all("full_bin_edges_A" in header.get("dataset_inventory", {}) for header in orientation_headers)
+                    or all(
+                        "full_bin_edges_A" in header.get("dataset_inventory", {})
+                        for header in orientation_headers
+                    )
                 ),
             ),
         },
@@ -10306,7 +10539,9 @@ def _render_profile_plot(
     mapping = extra_kwargs.get("view_mapping")
     view_type = str(getattr(mapping, "view_type_id", ""))
     if requested_uncertainty not in {None, "off"} and view_type and "heatmap" in view_type:
-        raise ValueError("Uncertainty overlays are unavailable for heatmaps/projections. Select a 1D line view.")
+        raise ValueError(
+            "Uncertainty overlays are unavailable for heatmaps/projections. Select a 1D line view."
+        )
 
     style = _build_plot_style(args)
     captured_state: dict[str, Any] = {}
@@ -10620,10 +10855,17 @@ def _derive_gui_sync_modes(settings: dict[str, Any]) -> dict[str, str]:
 
 
 def _apply_gui_settings_to_args(args: argparse.Namespace, settings: dict[str, Any]) -> None:
-    settings = deepcopy(settings)
+    from .plot.layer_state import VISIBILITY_FILTERS, consolidate_layer_visibility
+
+    settings = consolidate_layer_visibility(deepcopy(settings), str(getattr(args, "analysis", "")))
+    for key in VISIBILITY_FILTERS:
+        if hasattr(args, key):
+            delattr(args, key)
     validate_current_plot_settings(settings)
     always_forward = {
-        "orientation_heatmap_kind", "orientation_heatmap_quantity", "orientation_heatmap_states",
+        "orientation_heatmap_kind",
+        "orientation_heatmap_quantity",
+        "orientation_heatmap_states",
         "interface_alignments",
         "title",
         "title_visible",
@@ -10667,6 +10909,7 @@ def _apply_gui_settings_to_args(args: argparse.Namespace, settings: dict[str, An
         "heatmap_colorbar_aspect",
         "view_mapping",
         "density_enabled_species",
+        "density_disabled_heatmap_sources",
         "density_active_view_type",
         "density_view_states",
         "position_enabled_species",
@@ -10727,7 +10970,11 @@ def _apply_gui_settings_to_args(args: argparse.Namespace, settings: dict[str, An
         if key not in always_forward and not hasattr(args, key):
             continue
         setattr(args, key, deepcopy(value))
-    if ("x_mode" in settings or "quantity" in settings) and hasattr(args, "view_mapping"):
+    if (
+        "view_mapping" not in settings
+        and ("x_mode" in settings or "quantity" in settings)
+        and hasattr(args, "view_mapping")
+    ):
         from .plot.mappings.density_mapping import density_plot_options_to_view_mapping
 
         current_mapping = _coerce_runtime_view_mapping(getattr(args, "view_mapping", None))
@@ -10908,9 +11155,13 @@ def _write_plotted_heatmap_data_export(
             handle.write("# LiNaK plotted heatmap data export\n")
             handle.write(f"# grid_shape={values.shape[0]},{values.shape[1]}\n")
             if heatmap.get("orientation_spatial"):
-                handle.write(f"# orientation_spatial={json.dumps(heatmap['orientation_spatial'], ensure_ascii=False)}\n")
+                handle.write(
+                    f"# orientation_spatial={json.dumps(heatmap['orientation_spatial'], ensure_ascii=False)}\n"
+                )
             if heatmap.get("interface_alignments"):
-                handle.write(f"# interface_alignments={json.dumps(heatmap['interface_alignments'], ensure_ascii=False)}\n")
+                handle.write(
+                    f"# interface_alignments={json.dumps(heatmap['interface_alignments'], ensure_ascii=False)}\n"
+                )
             for key in ("x_label", "y_label", "value_label"):
                 handle.write(
                     f"# {key}={json.dumps(str(heatmap.get(key) or ''), ensure_ascii=False)}\n"
@@ -10938,7 +11189,9 @@ def _write_plotted_heatmap_data_export(
     return target_path
 
 
-def _write_plotted_projection_data_export(render_state, output_path, *, delimiter=None, include_metadata=False):
+def _write_plotted_projection_data_export(
+    render_state, output_path, *, delimiter=None, include_metadata=False
+):
     series = render_state["plotted_projection"]
     for item in series:
         samples = np.asarray(item.get("samples"))
@@ -10951,12 +11204,118 @@ def _write_plotted_projection_data_export(render_state, output_path, *, delimite
             handle.write("# LiNaK plotted position projection export\n")
             for key in ("projection_x", "projection_y", "projection_value", "interface_alignments"):
                 handle.write(f"# {key}={json.dumps(render_state.get(key), ensure_ascii=False)}\n")
-        writer = csv.writer(handle, delimiter=_plot_data_export_delimiter_from_setting(delimiter, target), lineterminator="\n")
-        writer.writerow(["series_id", "series_label", "atom_index", "frame_index", "time_ps", "x", "y", "value", "break_before"])
+        writer = csv.writer(
+            handle,
+            delimiter=_plot_data_export_delimiter_from_setting(delimiter, target),
+            lineterminator="\n",
+        )
+        writer.writerow(
+            [
+                "series_id",
+                "series_label",
+                "atom_index",
+                "frame_index",
+                "time_ps",
+                "x",
+                "y",
+                "value",
+                "break_before",
+            ]
+        )
         for item in series:
             for row in item["samples"]:
-                writer.writerow([item["series_id"], item["series_label"], item["atom_index"],
-                                 *(_format_plot_data_export_value(value) for value in row)])
+                writer.writerow(
+                    [
+                        item["series_id"],
+                        item["series_label"],
+                        item["atom_index"],
+                        *(_format_plot_data_export_value(value) for value in row),
+                    ]
+                )
+    return target
+
+
+def _write_plotted_density_masks_export(
+    render_state, output_path, *, delimiter=None, include_metadata=False
+):
+    layers = render_state["plotted_heatmaps"]
+    for layer in layers:
+        x_edges = np.asarray(layer.get("x_edges"), dtype=float)
+        y_edges = np.asarray(layer.get("y_edges"), dtype=float)
+        values = np.asarray(layer.get("values"), dtype=float)
+        if (
+            x_edges.ndim != 1
+            or y_edges.ndim != 1
+            or min(x_edges.size, y_edges.size) < 2
+            or not np.all(np.isfinite(x_edges))
+            or not np.all(np.isfinite(y_edges))
+            or values.shape != (x_edges.size - 1, y_edges.size - 1)
+        ):
+            raise ValueError("Density mask export requires bin edges and matching 2D value arrays.")
+    target = Path(output_path).expanduser().resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("w", encoding="utf-8", newline="") as handle:
+        if include_metadata:
+            handle.write("# LiNaK plotted density masks export\n")
+            metadata = [
+                {
+                    key: layer[key]
+                    for key in (
+                        "series_id",
+                        "series_label",
+                        "species",
+                        "value_label",
+                        "normalization_divisor",
+                    )
+                }
+                for layer in layers
+            ]
+            handle.write(f"# layers={json.dumps(metadata, ensure_ascii=False)}\n")
+        writer = csv.writer(
+            handle,
+            delimiter=_plot_data_export_delimiter_from_setting(delimiter, target),
+            lineterminator="\n",
+        )
+        writer.writerow(
+            [
+                "series_id",
+                "series_label",
+                "species",
+                "x",
+                "y",
+                "value",
+                "x_min",
+                "x_max",
+                "y_min",
+                "y_max",
+            ]
+        )
+        for layer in layers:
+            x_edges = layer["x_edges"]
+            y_edges = layer["y_edges"]
+            for ix in range(len(x_edges) - 1):
+                for iy in range(len(y_edges) - 1):
+                    x0, x1 = x_edges[ix : ix + 2]
+                    y0, y1 = y_edges[iy : iy + 2]
+                    writer.writerow(
+                        [
+                            layer["series_id"],
+                            layer["series_label"],
+                            layer["species"],
+                            *(
+                                _format_plot_data_export_value(value)
+                                for value in (
+                                    (x0 + x1) / 2,
+                                    (y0 + y1) / 2,
+                                    layer["values"][ix, iy],
+                                    x0,
+                                    x1,
+                                    y0,
+                                    y1,
+                                )
+                            ),
+                        ]
+                    )
     return target
 
 
@@ -10968,13 +11327,35 @@ def _write_plotted_data_export(
     include_metadata: bool = False,
 ) -> Path:
     if render_state.get("plotted_projection"):
-        return _write_plotted_projection_data_export(render_state, output_path, delimiter=delimiter, include_metadata=include_metadata)
+        return _write_plotted_projection_data_export(
+            render_state, output_path, delimiter=delimiter, include_metadata=include_metadata
+        )
+    if len(render_state.get("plotted_heatmaps") or []) > 1:
+        return _write_plotted_density_masks_export(
+            render_state, output_path, delimiter=delimiter, include_metadata=include_metadata
+        )
     heatmap = render_state.get("plotted_heatmap")
     if isinstance(heatmap, Mapping):
         return _write_plotted_heatmap_data_export(
-            {**heatmap, "interface_alignments": render_state.get("interface_alignments"),
-             "orientation_spatial": {key: render_state.get(key) for key in ("orientation_heatmap_kind", "orientation_heatmap_quantity", "heatmap_value_units", "orientation_interface_view", "orientation_spatial_normalization", "orientation_grid_x_axis", "orientation_grid_y_axis", "orientation_grid_filters")}
-             if render_state.get("orientation_grid_heatmap") else None},
+            {
+                **heatmap,
+                "interface_alignments": render_state.get("interface_alignments"),
+                "orientation_spatial": {
+                    key: render_state.get(key)
+                    for key in (
+                        "orientation_heatmap_kind",
+                        "orientation_heatmap_quantity",
+                        "heatmap_value_units",
+                        "orientation_interface_view",
+                        "orientation_spatial_normalization",
+                        "orientation_grid_x_axis",
+                        "orientation_grid_y_axis",
+                        "orientation_grid_filters",
+                    )
+                }
+                if render_state.get("orientation_grid_heatmap")
+                else None,
+            },
             output_path,
             delimiter=delimiter,
             include_metadata=include_metadata,
@@ -10989,9 +11370,9 @@ def _write_plotted_data_export(
             continue
         x_values = raw_series.get("x")
         y_values = raw_series.get("y")
-        if not isinstance(x_values, Sequence) or isinstance(x_values, (str, bytes)):
+        if not isinstance(x_values, (Sequence, np.ndarray)) or isinstance(x_values, (str, bytes)):
             continue
-        if not isinstance(y_values, Sequence) or isinstance(y_values, (str, bytes)):
+        if not isinstance(y_values, (Sequence, np.ndarray)) or isinstance(y_values, (str, bytes)):
             continue
         if len(x_values) != len(y_values) or len(x_values) == 0:
             continue
@@ -11001,10 +11382,10 @@ def _write_plotted_data_export(
                 "series_label": str(raw_series.get("series_label") or ""),
                 "series_kind": str(raw_series.get("series_kind") or "source"),
                 "source_point_indices": raw_series.get(
-                    "source_point_indices", list(range(len(x_values)))
+                    "source_point_indices", range(len(x_values))
                 ),
-                "x": list(x_values),
-                "y": list(y_values),
+                "x": x_values,
+                "y": y_values,
             }
         )
 
@@ -11063,7 +11444,9 @@ def _write_plotted_data_export(
             handle.write("# LiNaK plotted data export\n")
             handle.write(f"# series_count={len(normalized_series)}\n")
             if render_state.get("interface_alignments"):
-                handle.write(f"# interface_alignments={json.dumps(render_state['interface_alignments'], ensure_ascii=False)}\n")
+                handle.write(
+                    f"# interface_alignments={json.dumps(render_state['interface_alignments'], ensure_ascii=False)}\n"
+                )
             axes = render_state.get("axes")
             if axes is not None:
                 for key, text in (
@@ -11161,110 +11544,11 @@ def _gui_series_descriptors_from_settings(
         resolved = [dict(descriptor) for descriptor in fallback_descriptors]
     for descriptor in resolved:
         validate_source_descriptor(descriptor)
-    return _filter_density_descriptors_by_enabled_species(
-        resolved,
-        gui_settings.get("density_enabled_species"),
-    )
-
-
-def _density_enabled_species_set(value: Any) -> set[str] | None:
-    from .analysis.common import species_mapping_label
-
-    if not isinstance(value, (list, tuple, set)):
-        return None
-    enabled = {species_mapping_label(str(item)) for item in value if str(item).strip()}
-    return enabled
+    return resolved
 
 
 def _density_descriptor_species(descriptor: Mapping[str, Any]) -> str:
     return str(descriptor.get("density_species") or descriptor.get("default_label") or "").strip()
-
-
-def _filter_density_descriptors_by_enabled_species(
-    descriptors: list[dict[str, Any]],
-    enabled_species_value: Any,
-) -> list[dict[str, Any]]:
-    from .analysis.common import species_mapping_label
-
-    enabled_species = _density_enabled_species_set(enabled_species_value)
-    if enabled_species is None:
-        return [dict(descriptor) for descriptor in descriptors]
-    filtered: list[dict[str, Any]] = []
-    for descriptor in descriptors:
-        species = _density_descriptor_species(descriptor)
-        if species and species_mapping_label(species) not in enabled_species:
-            continue
-        filtered.append(dict(descriptor))
-    return filtered
-
-
-def _filter_density_descriptor_segments_by_enabled_species(
-    descriptor_segments_by_source: list[list[dict[str, Any]]],
-    enabled_species_value: Any,
-) -> list[list[dict[str, Any]]]:
-    from .analysis.common import species_mapping_label
-
-    enabled_species = _density_enabled_species_set(enabled_species_value)
-    if enabled_species is None:
-        return [
-            [dict(descriptor) for descriptor in segment]
-            for segment in descriptor_segments_by_source
-        ]
-    return [
-        [
-            dict(descriptor)
-            for descriptor in segment
-            if not _density_descriptor_species(descriptor)
-            or species_mapping_label(_density_descriptor_species(descriptor)) in enabled_species
-        ]
-        for segment in descriptor_segments_by_source
-    ]
-
-
-def _density_2d_single_species_from_segments(
-    descriptor_segments_by_source: list[list[dict[str, Any]]],
-    enabled_species_value: Any,
-) -> str | None:
-    from .analysis.common import species_mapping_label
-
-    available_species: list[str] = []
-    available_set: set[str] = set()
-    for segment in descriptor_segments_by_source:
-        for descriptor in segment:
-            species = _density_descriptor_species(descriptor)
-            if species and species not in available_set:
-                available_species.append(species)
-                available_set.add(species)
-    if not available_species:
-        return None
-    if isinstance(enabled_species_value, (list, tuple)):
-        for item in enabled_species_value:
-            mapping_species = species_mapping_label(str(item))
-            for species in available_species:
-                if species_mapping_label(species) == mapping_species:
-                    return species
-    enabled_species = _density_enabled_species_set(enabled_species_value)
-    if enabled_species:
-        for species in available_species:
-            if species_mapping_label(species) in enabled_species:
-                return species
-    return available_species[0]
-
-
-def _filter_density_descriptor_segments_to_single_species(
-    descriptor_segments_by_source: list[list[dict[str, Any]]],
-    species: str | None,
-) -> list[list[dict[str, Any]]]:
-    if not species:
-        return []
-    return [
-        [
-            dict(descriptor)
-            for descriptor in segment
-            if _density_descriptor_species(descriptor) == species
-        ]
-        for segment in descriptor_segments_by_source
-    ]
 
 
 def _required_source_ids_for_gui_render(gui_settings: dict[str, Any]) -> set[str]:
@@ -11360,6 +11644,19 @@ def _launch_profile_plot_gui(
         keys=setting_keys,
         profile_name=initial_profile_name,
     )
+    # Application defaults only seed genuinely new profiles. A saved profile
+    # (including its omitted/automatic fields) must keep its original meaning.
+    studio_defaults = getattr(args, "_studio_defaults", {})
+    if studio_defaults:
+        default_settings.update(deepcopy(studio_defaults))
+        if initial_saved_profile is None:
+            initial_settings.update(
+                {
+                    key: deepcopy(value)
+                    for key, value in studio_defaults.items()
+                    if not _runtime_option_was_provided(args, key)
+                }
+            )
     initial_settings = _merge_gui_only_plot_settings(initial_settings, initial_saved_profile)
     initial_settings["series_descriptors"] = _merge_gui_series_descriptors(
         initial_context.series_descriptors,
@@ -11368,18 +11665,45 @@ def _launch_profile_plot_gui(
         else None,
     )
     initial_settings = _materialize_gui_series_overrides(initial_settings)
-    if analysis_name == "position":
-        initial_settings = _apply_position_gui_auto_display_reduction(
-            initial_settings,
-            args=args,
-            initial_context=initial_context,
-        )
+    from .plot.layer_state import consolidate_layer_visibility
+
+    def _consolidate_gui_visibility(settings):
+        from .plot.layer_state import VISIBILITY_FILTERS
+
+        result = dict(settings)
+        inherited = {key: settings[key] for key in VISIBILITY_FILTERS if key in settings}
+        state_key = analysis_name + "_view_states"
+        states = settings.get(state_key)
+        if analysis_name in {"density", "position"} and isinstance(states, dict):
+            expanded = dict(states)
+            for view, state in states.items():
+                if not isinstance(state, dict):
+                    continue
+                if not inherited and not any(key in state for key in VISIBILITY_FILTERS):
+                    continue
+                state_args = deepcopy(args)
+                merged = {**settings, **state}
+                _apply_gui_settings_to_args(state_args, merged)
+                catalog_context = build_full_context(state_args)
+                expanded[view] = {
+                    **state,
+                    "series_descriptors": _merge_gui_series_descriptors(
+                        catalog_context.series_descriptors, state.get("series_descriptors")
+                    ),
+                }
+            result[state_key] = expanded
+        return consolidate_layer_visibility(result, analysis_name)
+
+    initial_settings = _consolidate_gui_visibility(initial_settings)
+    # Preview detail is chosen by the canvas. Keep saved selections and
+    # scientific bin sizes intact, including for large position catalogs.
     initial_settings = _strip_redundant_series_lists_for_gui(initial_settings)
 
     from .cache import PREVIEW_CACHE
 
     def _source_state_signature() -> dict[str, Any]:
         from .cache import source_revision
+
         versions: list[tuple[str, int | None, int | None]] = []
         for path in sorted({str(source_path), *(str(value) for value in source_paths or [])}):
             try:
@@ -11395,7 +11719,8 @@ def _launch_profile_plot_gui(
         required_source_ids: set[str],
     ) -> str:
         data_keys = (
-            "orientation_heatmap_kind", "orientation_heatmap_quantity",
+            "orientation_heatmap_kind",
+            "orientation_heatmap_quantity",
             "interface_alignments",
             "species",
             "axis",
@@ -11405,6 +11730,7 @@ def _launch_profile_plot_gui(
             "interface_view",
             "view_mapping",
             "density_enabled_species",
+            "density_disabled_heatmap_sources",
             "density_2d_x_axis",
             "density_2d_y_axis",
             "density_filter_x_min",
@@ -11479,6 +11805,9 @@ def _launch_profile_plot_gui(
             cache_key[:96],
         )
         context = builder(current_args)
+        from .analysis.orientation_cache import freeze_arrays
+
+        freeze_arrays(context.profile)
         check_cancelled()
         PREVIEW_CACHE.put("preview.render_context", shared_cache_key, context)
         return context
@@ -11487,9 +11816,14 @@ def _launch_profile_plot_gui(
     _apply_gui_settings_to_args(effective_guard_args, initial_settings)
     # The prepared catalog already describes the restored source selection.
     # Actual, data-dependent complexity is checked by the preview worker.
-    effective_context = initial_context if preparing_session() else (
-        build_context(effective_guard_args)
-        if analysis_name == "position" else build_full_context(effective_guard_args)
+    effective_context = (
+        initial_context
+        if preparing_session()
+        else (
+            build_context(effective_guard_args)
+            if analysis_name == "position"
+            else build_full_context(effective_guard_args)
+        )
     )
     effective_series_descriptors = _merge_gui_series_descriptors(
         effective_context.series_descriptors,
@@ -11582,6 +11916,7 @@ def _launch_profile_plot_gui(
         output: str | None,
         empty_error_message: str,
         keep_figure_open: bool = False,
+        data_export: bool = False,
     ) -> tuple[Path | None, dict[str, Any]]:
         # Preview/export do not use a separate render path. They replay GUI
         # settings back into argparse-like state, rebuild context, and then
@@ -11619,7 +11954,7 @@ def _launch_profile_plot_gui(
         if context.series_count <= 0:
             raise ValueError(empty_error_message)
         check_cancelled()
-        if output is None:
+        if output is None and not data_export:
             _log_plot_complexity_debug(
                 analysis_name=analysis_name,
                 stage="gui_preview_guard",
@@ -11629,6 +11964,33 @@ def _launch_profile_plot_gui(
                 final_point_count=context.estimated_total_points,
             )
             if not getattr(preview_args, "force_gui", False):
+                from .plot.preview_data import preview_context
+
+                # Raw point counts no longer describe drawing complexity for
+                # standard viewport-reduced views. Keep the guard for custom
+                # paths and unsupported transformations, and retain layer limits.
+                line_options = [getattr(preview_args, "line_kwargs", None) or {}]
+                line_options.extend(
+                    (entry.get("line_kwargs") or {})
+                    for entry in (getattr(preview_args, "series_overrides", None) or {}).values()
+                    if isinstance(entry, dict)
+                )
+                custom_paths = any(
+                    any(key in options for key in ("transform", "markevery", "drawstyle"))
+                    for options in line_options
+                )
+                axis_options = getattr(preview_args, "axes_kwargs", None) or {}
+                bounded = (
+                    preview_context() is not None
+                    and not custom_paths
+                    and axis_options.get("xscale", getattr(preview_args, "x_scale", "linear"))
+                    in {"linear", "log"}
+                    and axis_options.get("yscale", getattr(preview_args, "y_scale", "linear"))
+                    in {"linear", "log"}
+                    and analysis_name
+                    in {"density", "orientation", "rdf", "coordination", "temperature", "potential"}
+                    and float(getattr(preview_args, "x_axis_scale", None) or 1.0) > 0
+                )
                 _raise_or_warn_for_plot_complexity(
                     _estimate_plot_complexity(
                         analysis_name=analysis_name,
@@ -11637,6 +11999,7 @@ def _launch_profile_plot_gui(
                         estimated_total_points=context.estimated_total_points,
                     ),
                     interactive_gui=analysis_name != "position",
+                    viewport_reduced=bounded,
                 )
             else:
                 LOGGER.debug(
@@ -11697,7 +12060,10 @@ def _launch_profile_plot_gui(
             raise
         render_state = dict(render_state or {})
         if analysis_name == "orientation":
-            LOGGER.debug("GUI orientation preview/export render seconds=%.6f", perf_counter() - preview_started)
+            LOGGER.debug(
+                "GUI orientation preview/export render seconds=%.6f",
+                perf_counter() - preview_started,
+            )
         check_cancelled()
         if analysis_name == "density":
             descriptor_context = _cached_gui_context(
@@ -11727,19 +12093,24 @@ def _launch_profile_plot_gui(
         return render_state
 
     def _preview_figure(gui_settings: dict[str, Any]) -> dict[str, Any]:
-        _saved_path, render_state = _render_gui_preview_settings(
-            gui_settings,
-            show=False,
-            output=None,
-            empty_error_message="No series are enabled. Turn on at least one series to preview.",
-            keep_figure_open=True,
-        )
+        from .plot.preview_data import PreviewRenderContext, preview_rendering
+
+        context = PreviewRenderContext(**gui_settings.get("_preview_viewport", {}))
+        with preview_rendering(context):
+            _saved_path, render_state = _render_gui_preview_settings(
+                gui_settings,
+                show=False,
+                output=None,
+                empty_error_message="No series are enabled. Turn on at least one series to preview.",
+                keep_figure_open=True,
+            )
         figure = render_state.get("figure") if isinstance(render_state, dict) else None
         if figure is None:
             raise RuntimeError("Preview renderer did not return a Matplotlib figure.")
         return render_state
 
     def _save(profile_name: str, gui_settings: dict[str, Any]) -> str:
+        gui_settings = _consolidate_gui_visibility(gui_settings)
         save_args = deepcopy(args)
         _apply_gui_settings_to_args(save_args, gui_settings)
         candidate = _collect_plot_settings_for_persistence(save_args, keys=setting_keys)
@@ -11781,27 +12152,45 @@ def _launch_profile_plot_gui(
         return f"Saved '{profile_name}' to {source_path.name}."
 
     def _save_figure(gui_settings: dict[str, Any], output_path: str) -> tuple[str, dict[str, Any]]:
-        saved_path, render_state = _render_gui_preview_settings(
-            gui_settings,
-            show=False,
-            output=output_path,
-            empty_error_message=(
-                "No series are enabled. Turn on at least one series before exporting."
-            ),
-        )
+        from .plot.preview_data import array_capture
+
+        with array_capture():
+            saved_path, render_state = _render_gui_preview_settings(
+                gui_settings,
+                show=False,
+                output=output_path,
+                empty_error_message=(
+                    "No series are enabled. Turn on at least one series before exporting."
+                ),
+            )
         if saved_path is None:
             raise ValueError("No output was generated for the requested figure path.")
         return f"Saved figure to '{saved_path}'.", render_state
 
     def _save_data(gui_settings: dict[str, Any], output_path: str) -> tuple[str, dict[str, Any]]:
-        _saved_path, render_state = _render_gui_preview_settings(
-            gui_settings,
-            show=False,
-            output=None,
-            empty_error_message=(
-                "No series are enabled. Turn on at least one series before exporting data."
-            ),
-        )
+        from .plot.preview_data import array_capture
+
+        export_settings = gui_settings
+        if gui_settings.get("plot_data_enabled_only") is False:
+            # Include hidden layers for this export without changing the
+            # editor's visibility, data filters, or saved profile selection.
+            export_settings = deepcopy(gui_settings)
+            export_settings["series_enabled"] = None
+            for descriptor in export_settings.get("series_descriptors") or []:
+                descriptor["enabled"] = True
+            for override in (export_settings.get("series_overrides") or {}).values():
+                if isinstance(override, dict):
+                    override["enabled"] = True
+        with array_capture():
+            _saved_path, render_state = _render_gui_preview_settings(
+                export_settings,
+                show=False,
+                output=None,
+                data_export=True,
+                empty_error_message=(
+                    "No series are enabled. Turn on at least one series before exporting data."
+                ),
+            )
         saved_path = _write_plotted_data_export(
             render_state,
             output_path,
@@ -11869,6 +12258,7 @@ def _launch_profile_plot_gui(
         )
         merged["_profile_filter_options"] = deepcopy(context.profile_filter_options)
         merged = _materialize_gui_series_overrides(merged)
+        merged = _consolidate_gui_visibility(merged)
         return _strip_redundant_series_lists_for_gui(merged)
 
     def _delete_profile(profile_name: str) -> tuple[str | None, str]:
@@ -11950,65 +12340,10 @@ def _launch_profile_plot_gui(
     )
 
 
-def _handle_root_overview(_args: argparse.Namespace) -> int:
-    author = _read_project_author(default="Unknown")
-    print(
-        "\n".join(
-            [
-                "LiNaK Command Center",
-                "====================",
-                f"Version      : {__version__}",
-                f"Author       : {author}",
-                "",
-                "Core workflow",
-                "  1) Pack a simulation directory into one .out.h5 container",
-                "     linak apply pack /path/to/simulation_dir --output run.out.h5",
-                "  2) Compute analysis HDF5 from trajectory or .out.h5 data",
-                "     linak compute density /path/to/traj.xyz",
-                "  3) Plot from HDF5 only",
-                "     linak plot /path/to/traj.density.h5",
-                "",
-                "Fast HDF5 plotting shorthand",
-                (
-                    "  linak plot /path/to/data.h5    "
-                    "# auto-detects density/rdf/position/coordination/potential from HDF5 metadata, "
-                    f"or falls back to: linak {_TABULAR_COMMAND} plot ..."
-                ),
-                "",
-                "Command groups",
-                "  compute   trajectory/.out.h5 -> HDF5",
-                "  plot      LiNaK analysis HDF5 -> figure",
-                (
-                    f"  {_TABULAR_COMMAND:<8} inspect/transform/plot tabular HDF5 "
-                    f"(aliases: {', '.join(_TABULAR_COMMAND_ALIASES)})"
-                ),
-                "  apply     trajectory transformations and directory packing",
-                "  project   experimental workspace UI (WIP; not the recommended path)",
-                "",
-                "Need details?",
-                "  linak <command> --help",
-                "  linak compute --help",
-                "  linak plot --help",
-                f"  linak {_TABULAR_COMMAND} --help",
-                "  linak apply --help",
-                "  linak project --help",
-            ]
-        )
-    )
-    return 0
+def _handle_application(_args: argparse.Namespace) -> int:
+    from .gui import launch_studio
 
-
-def _handle_project(args: argparse.Namespace) -> int:
-    project_dir = Path(args.project_dir).expanduser().resolve()
-    created = not project_dir.exists()
-    if created:
-        project_dir.mkdir(parents=True, exist_ok=True)
-        print(f"Created LiNaK project directory: {project_dir}")
-    from .gui import launch_project_workspace
-
-    print(f"Opening LiNaK project workspace: {project_dir}")
-    launch_project_workspace(str(project_dir))
-    return 0
+    return launch_studio()
 
 
 def _handle_plot_overview(_args: argparse.Namespace) -> int:
@@ -12135,7 +12470,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="linak",
         description=(
             "LiNaK: modular molecular dynamics analysis toolkit. "
-            "Start with `linak` for a guided overview."
+            "Run `linak` to open Studio, or `linak --help` for terminal commands."
         ),
     )
     parser.add_argument(
@@ -12153,24 +12488,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--log-file",
         help="Optional log file path; logs are always shown in the terminal",
     )
-    parser.set_defaults(handler=_handle_root_overview)
+    parser.set_defaults(handler=_handle_application)
 
     commands = parser.add_subparsers(dest="command", required=False)
-
-    project_parser = commands.add_parser(
-        "project",
-        help="Open a LiNaK project workspace.",
-        description=(
-            "Open a structured LiNaK project workspace. The project directory stores "
-            "generated outputs and the workspace manifest; imported input files are "
-            "referenced in place and are not copied."
-        ),
-    )
-    project_parser.add_argument(
-        "project_dir",
-        help="Project directory where LiNaK outputs and workspace metadata are stored.",
-    )
-    project_parser.set_defaults(handler=_handle_project)
 
     plot_parser = commands.add_parser(
         "plot",
@@ -12180,15 +12500,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     plot_parser.set_defaults(handler=_handle_plot)
     _configure_plot_parser(plot_parser)
-    plot_parser.add_argument("--uncertainty", choices=("off", "estimate", "mean", "variability", "sample_sem", "block_sem", "block_std"), default=None,
-                             help="Error meaning: estimate (or mean) = block-bootstrap confidence interval; variability = observation SD. Other estimators are advanced, explicit choices.")
-    plot_parser.add_argument("--uncertainty-confidence", type=float, default=.95)
+    plot_parser.add_argument(
+        "--uncertainty",
+        choices=("off", "estimate", "mean", "variability", "sample_sem", "block_sem", "block_std"),
+        default=None,
+        help="Error meaning: estimate (or mean) = block-bootstrap confidence interval; variability = observation SD. Other estimators are advanced, explicit choices.",
+    )
+    plot_parser.add_argument("--uncertainty-confidence", type=float, default=0.95)
     plot_parser.add_argument("--uncertainty-resamples", type=int, default=1000)
     plot_parser.add_argument("--uncertainty-seed", type=int, default=0)
-    plot_parser.add_argument("--uncertainty-block-merge", type=int, default=1,
-                             help="Merge this many consecutive stored temporal blocks; at least four merged blocks must remain.")
-    plot_parser.add_argument("--uncertainty-sampling", choices=("auto", "temporal", "independent"), default="auto",
-                             help="Potential records require an explicit temporal-order or independent-replicate assumption.")
+    plot_parser.add_argument(
+        "--uncertainty-block-merge",
+        type=int,
+        default=1,
+        help="Merge this many consecutive stored temporal blocks; at least four merged blocks must remain.",
+    )
+    plot_parser.add_argument(
+        "--uncertainty-sampling",
+        choices=("auto", "temporal", "independent"),
+        default="auto",
+        help="Potential records require an explicit temporal-order or independent-replicate assumption.",
+    )
     plot_parser.add_argument("--uncertainty-style", choices=("band", "whiskers"), default="band")
 
     _add_dry_run_option(plot_parser)
@@ -12825,33 +13157,81 @@ def build_parser() -> argparse.ArgumentParser:
         default="auto",
         help="Plane-estimation algorithm (default: auto).",
     )
-    analysis_group.add_argument("--bulk-window", type=float, nargs=2, metavar=("Z_MIN", "Z_MAX"),
-        help="Fixed Cartesian z window in Angstrom for every snapshot; Z_MIN > Z_MAX wraps under periodic Z. Incompatible with water padding.")
-    analysis_group.add_argument("--window-plan", help="Reuse a saved geometry-only reference plan JSON.")
-    analysis_group.add_argument("--save-window-plan", help="Save the selected reference plan JSON for exact reuse.")
-    analysis_group.add_argument("--surface-elements", nargs="+", help="Chemical substrate elements, e.g. Pt Au.")
-    analysis_group.add_argument("--z-boundary", choices=["periodic", "open"], default="periodic",
-        help="Z boundary condition (cube files do not encode PBC; default: periodic).")
+    analysis_group.add_argument(
+        "--bulk-window",
+        type=float,
+        nargs=2,
+        metavar=("Z_MIN", "Z_MAX"),
+        help="Fixed Cartesian z window in Angstrom for every snapshot; Z_MIN > Z_MAX wraps under periodic Z. Incompatible with water padding.",
+    )
+    analysis_group.add_argument(
+        "--window-plan", help="Reuse a saved geometry-only reference plan JSON."
+    )
+    analysis_group.add_argument(
+        "--save-window-plan", help="Save the selected reference plan JSON for exact reuse."
+    )
+    analysis_group.add_argument(
+        "--surface-elements", nargs="+", help="Chemical substrate elements, e.g. Pt Au."
+    )
+    analysis_group.add_argument(
+        "--z-boundary",
+        choices=["periodic", "open"],
+        default="periodic",
+        help="Z boundary condition (cube files do not encode PBC; default: periodic).",
+    )
     analysis_group.add_argument("--min-window-width-ang", type=_positive_float, default=4.0)
     analysis_group.add_argument("--min-window-grid-points", type=int, default=5)
     analysis_group.add_argument("--water-density-bin-ang", type=_positive_float, default=1.0)
-    analysis_group.add_argument("--water-density-bandwidth-ang", type=_positive_float, default=1.5,
-        help="Fixed Gaussian bandwidth for structural water density only; never smooths Hartree data (default: 1.5 A).")
-    analysis_group.add_argument("--min-water-density", type=_positive_float, default=0.015,
-        help="Minimum H2O number density in molecules/A^3 (default: 0.015).")
-    analysis_group.add_argument("--max-reference-gradient", type=_positive_float, default=0.05,
-        help="Maximum absolute linear Hartree gradient in eV/A (default: 0.05).")
-    analysis_group.add_argument("--max-reference-std", type=_positive_float, default=0.25,
-        help="Maximum spatial Hartree standard deviation in eV (default: 0.25).")
-    analysis_group.add_argument("--max-reference-range", type=_positive_float, default=1.0,
-        help="Maximum peak-to-peak Hartree variation in eV (default: 1.0).")
-    analysis_group.add_argument("--sensitivity-ang", type=_non_negative_float, default=1.0,
-        help="Declared shift/inset/outset size for reference sensitivity checks (default: 1 A).")
-    analysis_group.add_argument("--fermi-map", help="CSV with source,fermi_ev in the matching CP2K electron-energy gauge.")
-    analysis_group.add_argument("--snapshot-interval-fs", type=_positive_float,
-        help="Physical spacing between input snapshots, in fs; otherwise plots use input index.")
-    analysis_group.add_argument("--diagnostics", help="Diagnostic plot path (default: next to output HDF5).")
-    analysis_group.add_argument("--no-diagnostics", action="store_true", help="Skip the automatic diagnostic figure.")
+    analysis_group.add_argument(
+        "--water-density-bandwidth-ang",
+        type=_positive_float,
+        default=1.5,
+        help="Fixed Gaussian bandwidth for structural water density only; never smooths Hartree data (default: 1.5 A).",
+    )
+    analysis_group.add_argument(
+        "--min-water-density",
+        type=_positive_float,
+        default=0.015,
+        help="Minimum H2O number density in molecules/A^3 (default: 0.015).",
+    )
+    analysis_group.add_argument(
+        "--max-reference-gradient",
+        type=_positive_float,
+        default=0.05,
+        help="Maximum absolute linear Hartree gradient in eV/A (default: 0.05).",
+    )
+    analysis_group.add_argument(
+        "--max-reference-std",
+        type=_positive_float,
+        default=0.25,
+        help="Maximum spatial Hartree standard deviation in eV (default: 0.25).",
+    )
+    analysis_group.add_argument(
+        "--max-reference-range",
+        type=_positive_float,
+        default=1.0,
+        help="Maximum peak-to-peak Hartree variation in eV (default: 1.0).",
+    )
+    analysis_group.add_argument(
+        "--sensitivity-ang",
+        type=_non_negative_float,
+        default=1.0,
+        help="Declared shift/inset/outset size for reference sensitivity checks (default: 1 A).",
+    )
+    analysis_group.add_argument(
+        "--fermi-map", help="CSV with source,fermi_ev in the matching CP2K electron-energy gauge."
+    )
+    analysis_group.add_argument(
+        "--snapshot-interval-fs",
+        type=_positive_float,
+        help="Physical spacing between input snapshots, in fs; otherwise plots use input index.",
+    )
+    analysis_group.add_argument(
+        "--diagnostics", help="Diagnostic plot path (default: next to output HDF5)."
+    )
+    analysis_group.add_argument(
+        "--no-diagnostics", action="store_true", help="Skip the automatic diagnostic figure."
+    )
     execution_group = compute_potential.add_argument_group("Execution")
     execution_group.add_argument(
         "--threads",
@@ -12859,7 +13239,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Number of threads for potential compute "
-            "(default: auto=1; increase only if benchmarking shows a gain)"
+            "(default: auto=1; increase only if measurements show a gain)"
         ),
     )
     _add_memory_budget_option(compute_potential)
@@ -13729,12 +14109,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     csv_plot_settings.set_defaults(handler=_handle_csv_plot_settings)
 
-    for compute_parser in (compute_density, compute_temperature, compute_position,
-                           compute_rdf, compute_coordination, compute_potential,
-                           compute_orientation):
+    for compute_parser in (
+        compute_density,
+        compute_temperature,
+        compute_position,
+        compute_rdf,
+        compute_coordination,
+        compute_potential,
+        compute_orientation,
+    ):
         if "--threads" not in compute_parser._option_string_actions:
             compute_parser.add_argument(
-                "--threads", type=_positive_int, default=None,
+                "--threads",
+                type=_positive_int,
+                default=None,
                 help="Maximum CPU workers for supported compute stages (default: automatic; 1: serial).",
             )
         if "--memory-budget-mib" not in compute_parser._option_string_actions:
@@ -15257,6 +15645,7 @@ def _combine_analysis_hdf5_sources(
         metadata=combined_metadata,
     )
     from .plot.gui_session import own_preparation_output
+
     own_preparation_output(written_path)
     check_cancelled()
     return written_path
@@ -15338,7 +15727,10 @@ def _handle_plot_density(args: argparse.Namespace) -> int:
             keys=_PLOT_SETTINGS_DENSITY_KEYS,
             profile_name=getattr(args, "settings_profile", None),
         )
-    if getattr(args, "plot_view_type", None) is not None:
+    if getattr(args, "plot_view_type", None) is not None and (
+        getattr(args, "view_mapping", None) is None
+        or _runtime_option_was_provided(args, "plot_view_type")
+    ):
         from .plot.mappings.density_mapping import density_plot_options_to_view_mapping
 
         args.view_mapping = density_plot_options_to_view_mapping(
@@ -15352,24 +15744,6 @@ def _handle_plot_density(args: argparse.Namespace) -> int:
     )
     args.axis = resolved_axis
     args.x_mode = resolved_x_mode
-    if str(getattr(args, "interface_view", "folded")).strip().lower() == "full":
-        headers = read_analysis_profile_headers_by_source(
-            sources=sources,
-            analysis="density",
-        )
-        surface_axes = {
-            str(header.get("surface_axis") or "").strip().lower()
-            for _source, source_headers in headers
-            for header in source_headers
-            if str(header.get("surface_axis") or "").strip().lower() in {"x", "y", "z"}
-        }
-        args.x_mode = (
-            str(args.axis).strip().lower()
-            if args.axis in {"x", "y", "z"}
-            else next(iter(surface_axes))
-            if len(surface_axes) == 1
-            else "z"
-        )
     use_gui = _resolve_gui_mode(args)
     if len(sources) > 1:
         LOGGER.info("Processing %d density HDF5 input file(s).", len(sources))
@@ -15458,8 +15832,8 @@ def _handle_plot_density(args: argparse.Namespace) -> int:
                 "interface_alignments",
                 "species",
                 "density_enabled_species",
+                "density_disabled_heatmap_sources",
                 "density_active_view_type",
-                "density_view_states",
                 "axis",
                 "plane",
                 "density_2d_x_axis",
@@ -16141,6 +16515,7 @@ def _handle_plot_potential(args: argparse.Namespace) -> int:
         if len(sources) != 1:
             raise ValueError("Reference diagnostics require one potential HDF5 file at a time.")
         from .analysis.potential_diagnostics import plot_potential_diagnostics
+
         path = args.output or str(Path(sources[0]).with_suffix(".diagnostics.png"))
         plot_potential_diagnostics(sources[0], path)
         LOGGER.info("Saved reference diagnostics to '%s'.", path)
@@ -17593,12 +17968,18 @@ def _handle_compute_potential(args: argparse.Namespace) -> int:
         if source_label not in existing_sources
     ]
 
-    from .analysis.potential_reference import validate_config, build_reference_plan, serialize_config
+    from .analysis.potential_reference import (
+        validate_config,
+        build_reference_plan,
+        serialize_config,
+    )
+
     window_plan = None
     if args.window_plan:
         window_plan = json.loads(Path(args.window_plan).read_text(encoding="utf-8"))
     elif hdf5_plan_preview.mode == "a":
         import h5py
+
         with h5py.File(hdf5_plan_preview.target_path, "r") as handle:
             raw_plan = handle.attrs.get("reference_plan_json")
             if raw_plan:
@@ -17608,6 +17989,7 @@ def _handle_compute_potential(args: argparse.Namespace) -> int:
     fermi_map = None
     if args.fermi_map:
         import csv
+
         map_path = Path(args.fermi_map).expanduser().resolve()
         fermi_map = {}
         with map_path.open(encoding="utf-8", newline="") as handle:
@@ -17629,51 +18011,80 @@ def _handle_compute_potential(args: argparse.Namespace) -> int:
                     raise ValueError("Fermi map values must be finite eV energies.")
                 fermi_map[key] = value
     config = PotentialConfig(
-        water_padding_ang=(args.water_padding_ang if args.water_padding_ang is not None
-                           else 0.0 if args.bulk_window is not None else 5.0),
-        cshe_offset_ev=float(args.cshe_offset_ev), surface_layout=args.surface_layout,
+        water_padding_ang=(
+            args.water_padding_ang
+            if args.water_padding_ang is not None
+            else 0.0
+            if args.bulk_window is not None
+            else 5.0
+        ),
+        cshe_offset_ev=float(args.cshe_offset_ev),
+        surface_layout=args.surface_layout,
         surface_mode=args.surface_mode,
         surface_elements=None if args.surface_elements is None else tuple(args.surface_elements),
-        boundary=args.z_boundary, bulk_window=None if args.bulk_window is None else tuple(args.bulk_window),
-        window_plan=window_plan, min_width_ang=args.min_window_width_ang,
-        min_grid_points=args.min_window_grid_points, density_bin_ang=args.water_density_bin_ang,
+        boundary=args.z_boundary,
+        bulk_window=None if args.bulk_window is None else tuple(args.bulk_window),
+        window_plan=window_plan,
+        min_width_ang=args.min_window_width_ang,
+        min_grid_points=args.min_window_grid_points,
+        density_bin_ang=args.water_density_bin_ang,
         density_bandwidth_ang=args.water_density_bandwidth_ang,
-        min_water_density=args.min_water_density, max_gradient_ev_ang=args.max_reference_gradient,
-        max_std_ev=args.max_reference_std, max_range_ev=args.max_reference_range,
-        sensitivity_ang=args.sensitivity_ang, fermi_map=fermi_map,
+        min_water_density=args.min_water_density,
+        max_gradient_ev_ang=args.max_reference_gradient,
+        max_std_ev=args.max_reference_std,
+        max_range_ev=args.max_reference_range,
+        sensitivity_ang=args.sensitivity_ang,
+        fermi_map=fermi_map,
         snapshot_interval_fs=args.snapshot_interval_fs,
     )
     if window_plan is not None:
         selection_flags = {
-            "water_padding_ang": "--water-padding-ang", "bulk_window": "--bulk-window",
-            "boundary": "--z-boundary", "surface_layout": "--surface-layout",
+            "water_padding_ang": "--water-padding-ang",
+            "bulk_window": "--bulk-window",
+            "boundary": "--z-boundary",
+            "surface_layout": "--surface-layout",
             "surface_mode": "--surface-mode",
-            "surface_elements": "--surface-elements", "density_bin_ang": "--water-density-bin-ang",
-            "density_bandwidth_ang": "--water-density-bandwidth-ang", "min_water_density": "--min-water-density",
+            "surface_elements": "--surface-elements",
+            "density_bin_ang": "--water-density-bin-ang",
+            "density_bandwidth_ang": "--water-density-bandwidth-ang",
+            "min_water_density": "--min-water-density",
             "min_width_ang": "--min-window-width-ang",
         }
         tokens = tuple(getattr(args, "_runtime_argv", ()))
-        restored = {}
+        restored: dict[str, Any] = {}
         for name, flag in selection_flags.items():
             explicit = any(token == flag or token.startswith(flag + "=") for token in tokens)
             if not explicit and name in window_plan["parameters"]:
                 value = window_plan["parameters"][name]
-                restored[name] = tuple(value) if name in {"bulk_window", "surface_elements"} and value is not None else value
+                restored[name] = (
+                    tuple(value)
+                    if name in {"bulk_window", "surface_elements"} and value is not None
+                    else value
+                )
         config = replace(config, **restored)
     snapshot_start = 0
     if hdf5_plan_preview.mode == "a":
         import h5py
+
         with h5py.File(hdf5_plan_preview.target_path, "r") as handle:
             snapshot_start = len(handle["records/id"])
             previous_config = handle.attrs.get("reference_config_json")
             if previous_config is not None and str(previous_config) != serialize_config(config):
-                raise ValueError("Existing output uses different reference settings. Use --overwrite or a separate output.")
+                raise ValueError(
+                    "Existing output uses different reference settings. Use --overwrite or a separate output."
+                )
         if fermi_map:
             from .analysis.potential import load_potential_records
+
             for record in load_potential_records(hdf5_plan_preview.target_path):
                 mapped = fermi_map.get(record.source)
-                if mapped is not None and (record.efermi_ev is None or not math.isclose(mapped, record.efermi_ev, rel_tol=0, abs_tol=1e-10)):
-                    raise ValueError("Fermi map changes an existing snapshot. Use --overwrite or a separate output.")
+                if mapped is not None and (
+                    record.efermi_ev is None
+                    or not math.isclose(mapped, record.efermi_ev, rel_tol=0, abs_tol=1e-10)
+                ):
+                    raise ValueError(
+                        "Fermi map changes an existing snapshot. Use --overwrite or a separate output."
+                    )
     validate_config(config)
     if config.window_plan is not None:
         build_reference_plan([], config)
@@ -17702,13 +18113,16 @@ def _handle_compute_potential(args: argparse.Namespace) -> int:
         sync_on_write=True,
         compression_profile=args.hdf5_compression,
     ) as hdf5_appender:
+
         def _persist_record(record: PotentialRecord) -> None:
             hdf5_appender.append_record(record)
 
         def _persist_failure(failure: PotentialComputationFailure) -> None:
             if not args.include_failures:
                 return
-            hdf5_appender.append_record(error_record_for_source(failure.source, failure.error, config))
+            hdf5_appender.append_record(
+                error_record_for_source(failure.source, failure.error, config)
+            )
 
         records, failures = compute_potential_records(
             sources_to_compute,
@@ -17738,9 +18152,13 @@ def _handle_compute_potential(args: argparse.Namespace) -> int:
     if args.save_window_plan and records:
         plan_path = Path(args.save_window_plan).expanduser().resolve()
         plan_path.parent.mkdir(parents=True, exist_ok=True)
-        plan_path.write_text(records[0].reference_plan_json + "\n", encoding="utf-8")
+        plan_json = records[0].reference_plan_json
+        if plan_json is None:
+            raise ValueError("No valid reference plan is available to save.")
+        plan_path.write_text(plan_json + "\n", encoding="utf-8")
     if not args.no_diagnostics:
         from .analysis.potential_diagnostics import plot_potential_diagnostics
+
         diagnostic_path = args.diagnostics or str(write_path.with_suffix(".diagnostics.png"))
         plot_potential_diagnostics(write_path, diagnostic_path)
         LOGGER.info("Saved reference diagnostics to '%s'.", diagnostic_path)
@@ -17764,7 +18182,9 @@ def _handle_compute_potential(args: argparse.Namespace) -> int:
         LOGGER.warning(
             "Computed %d incomplete potential row(s): %d rejected water reference(s), "
             "%d missing source-specific Fermi energy value(s). See per-record rejection reasons.",
-            incomplete_count, rejected_count, missing_fermi_count,
+            incomplete_count,
+            rejected_count,
+            missing_fermi_count,
         )
 
     if not records:
@@ -18267,7 +18687,7 @@ def _handle_apply_pack(args: argparse.Namespace) -> int:
             f"CP2K output candidates: {len(discovery.cp2k_outputs)}",
             f"skipped candidates: {len(discovery.skipped)}",
             "container schema: linak-out-hdf5 v1",
-            "raw source handling: referenced in provenance, not copied into project directories",
+            "raw source handling: referenced in provenance",
         ]
         _log_dry_run_plan("apply pack", plan)
         LOGGER.info("Directory pack dry run finished in %.2f s.", perf_counter() - start)
@@ -18445,30 +18865,23 @@ def _log_studio_session_end(analysis: str, started: float) -> None:
 
 
 def _launch_studio(args: argparse.Namespace) -> int:
-    imports_started = perf_counter()
-    from .plot.plot_gui import launch_plot_settings_panel
+    from .gui import launch_studio
+    from .gui.sessions import OpenRequest
 
-    LOGGER.debug("Studio GUI imports seconds=%.6f", perf_counter() - imports_started)
-
-    sources = [str(value) for value in _normalize_source_values(getattr(args, "source", None))]
-    sources += [str(value) for value in _normalize_source_values(getattr(args, "files", None))]
     LOGGER.info("Opening LiNaK Studio...")
-    return (
-        launch_plot_settings_panel(
-            title="LiNaK Studio",
-            initial_settings={},
-            on_preview=lambda settings: None,
-            on_save=lambda name, settings: "",
-            session_loader=lambda: prepare_session(lambda: args.handler(deepcopy(args))),
-            startup_sources=sources,
-        )
-        or 0
-    )
+    return launch_studio(requests=[OpenRequest.from_args(args)])
 
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point used by the ``linak`` console script."""
     runtime_argv = list(argv) if argv is not None else sys.argv[1:]
+    if runtime_argv and all(
+        not token.startswith("-") and Path(token).suffix.lower() in {".h5", ".hdf5"}
+        for token in runtime_argv
+    ):
+        from .gui import launch_studio
+
+        return launch_studio(paths=runtime_argv)
     specialized_help_rc = _maybe_handle_analysis_specific_plot_help(runtime_argv)
     if specialized_help_rc is not None:
         return specialized_help_rc
@@ -18484,23 +18897,24 @@ def main(argv: list[str] | None = None) -> int:
     LOGGER.debug("Native thread bootstrap: %s", _NATIVE_THREAD_ENV_CONFIGURATION)
     _log_run_banner(args, runtime_argv)
     try:
-        if (args.handler is _handle_plot and not args.dry_run
-                and (getattr(args, "source", None) or getattr(args, "files", None))
-                and (args.gui if args.gui is not None else args.show)):
+        if (
+            args.handler is _handle_plot
+            and not args.dry_run
+            and not getattr(args, "reference_diagnostics", False)
+            and (getattr(args, "source", None) or getattr(args, "files", None))
+            and (args.gui if args.gui is not None else args.show)
+        ):
             return _launch_studio(args)
         if getattr(args, "command", None) == "compute" and hasattr(args, "threads"):
             from .runtime_resources import detect_cpu_count
-            LOGGER.info("Compute CPU budget: %d CPU(s); worker limit=%s.", detect_cpu_count(),
-                        args.threads if args.threads is not None else "automatic")
-            started = perf_counter()
-            with computation(args.threads, args.memory_budget_mib) as execution:
-                try:
-                    return args.handler(args)
-                finally:
-                    LOGGER.debug("Compute execution report: %s", json.dumps({
-                        "seconds": perf_counter() - started,
-                        "timings": execution.timings, "stages": execution.stages,
-                    }))
+
+            LOGGER.debug(
+                "Compute CPU budget: %d CPU(s); worker limit=%s.",
+                detect_cpu_count(),
+                args.threads if args.threads is not None else "automatic",
+            )
+            with computation(args.threads, args.memory_budget_mib):
+                return args.handler(args)
         return args.handler(args)
     except Exception as exc:
         print(f"Error: {exc}", file=sys.stderr)

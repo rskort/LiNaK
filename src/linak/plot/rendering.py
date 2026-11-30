@@ -137,4 +137,9 @@ class PlotFigure(Figure):
 
     def savefig(self, fname: Any, **kwargs: Any) -> None:
         validate_render_settings(kwargs, allow_figure_dpi=True)
-        super().savefig(fname, **kwargs)
+        previous = getattr(self, "_linak_full_detail_render", False)
+        self._linak_full_detail_render = True
+        try:
+            super().savefig(fname, **kwargs)
+        finally:
+            self._linak_full_detail_render = previous

@@ -24,35 +24,35 @@ jobs:
 
       - name: Install package and dev tools
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[dev]" build twine
-          python -m pip check
+          python dev.py pip install --upgrade pip
+          python dev.py pip install -e ".[dev]" build twine
+          python dev.py pip check
 
       - name: Lint
-        run: ruff check .
+        run: python dev.py ruff check .
 
       - name: Format check
-        run: ruff format --check .
+        run: python dev.py ruff format --check .
 
       - name: Type check
-        run: mypy src tests benchmarks
+        run: python dev.py mypy src tests
 
       - name: Tests
         env:
           MPLBACKEND: Agg
           QT_QPA_PLATFORM: offscreen
-        run: pytest -q
+        run: python dev.py pytest -q
 
       - name: Build distributions
-        run: python -m build
+        run: python dev.py build
 
       - name: Validate distribution metadata
-        run: python -m twine check dist/*
+        run: python dev.py twine check dist/*
 
       - name: Verify installed wheel and GUI assets outside checkout
         run: |
-          python -c "import glob, subprocess, sys; subprocess.run([sys.executable, '-m', 'pip', 'install', '--no-deps', '--target', '.smoke_wheel_install', glob.glob('dist/*.whl')[0]], check=True)"
-          python benchmarks/verify_distribution.py dist .smoke_wheel_install
+          python dev.py --script -c "import glob, subprocess, sys; subprocess.run([sys.executable, '-m', 'pip', 'install', '--no-deps', '--target', '.tmp/wheel-install', glob.glob('dist/*.whl')[0]], check=True)"
+          python dev.py --script packaging/verify_distribution.py dist .tmp/wheel-install
 
       - name: Compile package
-        run: python -m compileall -q src
+        run: python dev.py compileall -q src

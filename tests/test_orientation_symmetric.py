@@ -1,5 +1,7 @@
 """Symmetric orientation must use equal side weights in every representation."""
 
+from typing import Any
+
 from dataclasses import replace
 from copy import deepcopy
 import logging
@@ -29,7 +31,8 @@ def _restore_logging_level():
 
 
 def _unbalanced_frame(*, shift=0.0, tilted=False):
-    symbols, positions = [], []
+    symbols: list[str] = []
+    positions: list[list[float]] = []
     for z in (8, 10, 12):
         for x, y in ((2, 2), (7, 2), (2, 7), (7, 7)):
             symbols.append("Pt")
@@ -40,8 +43,10 @@ def _unbalanced_frame(*, shift=0.0, tilted=False):
         symbols.extend(("O", "H", "H"))
         positions.extend(([x, 5, z], [x + 0.5, 5, z + 0.65], [x - 0.5, 5, z + 0.65]))
     frame = Atoms(
-        symbols, positions=positions,
-        cell=[[10, 0, 0], [-1 if tilted else 0, 10, 0], [0, 0, 20]], pbc=True,
+        symbols,
+        positions=positions,
+        cell=[[10, 0, 0], [-1 if tilted else 0, 10, 0], [0, 0, 20]],
+        pbc=True,
     )
     frame.positions[:, 2] += shift
     frame.wrap()
@@ -50,8 +55,11 @@ def _unbalanced_frame(*, shift=0.0, tilted=False):
 
 def _profile(frames):
     return compute_orientation_profile(
-        frames, surface_layout="symmetric", surface_mode="layered",
-        surface_elements=["Pt"], bin_width=3,
+        frames,
+        surface_layout="symmetric",
+        surface_mode="layered",
+        surface_elements=["Pt"],
+        bin_width=3,
     )
 
 
@@ -67,7 +75,11 @@ def test_symmetric_line_and_heatmap_projections_match_equal_side_mean(shift, til
         _, _, projected = orientation_sparse_grid_to_line(profile, angle=angle, filters=filters)
         np.testing.assert_allclose(projected, direct, atol=1e-7, equal_nan=True)
         _, _, heatmap = orientation_sparse_grid_to_heatmap(
-            profile, angle=angle, x_axis="distance", y_axis="y", filters=filters,
+            profile,
+            angle=angle,
+            x_axis="distance",
+            y_axis="y",
+            filters=filters,
         )
         np.testing.assert_allclose(heatmap[np.isfinite(heatmap)], 0, atol=1e-7)
 
@@ -93,9 +105,13 @@ def test_folded_statistics_use_equal_side_means_and_per_interface_density():
     density_stats = profile.series_statistics["density"]
     np.testing.assert_allclose(profile.density, expected_density_samples.mean())
     np.testing.assert_allclose(density_stats.sample_std, expected_density_samples.std(ddof=1))
-    np.testing.assert_allclose(density_stats.sample_sem, expected_density_samples.std(ddof=1) / np.sqrt(2))
+    np.testing.assert_allclose(
+        density_stats.sample_sem, expected_density_samples.std(ddof=1) / np.sqrt(2)
+    )
     # The unfolded reference remains the laboratory frame.
-    np.testing.assert_allclose(profile.full_cos_polar_mean[np.isfinite(profile.full_cos_polar_mean)], 1)
+    np.testing.assert_allclose(
+        profile.full_cos_polar_mean[np.isfinite(profile.full_cos_polar_mean)], 1
+    )
 
 
 def test_symmetric_projection_round_trip_preserves_side_accumulators(tmp_path):
@@ -120,20 +136,35 @@ def test_fractional_side_counts_are_valid_orientation_samples():
 
 def test_comparison_expands_gui_series_metadata_and_copy_overrides(tmp_path):
     profile = _profile([_unbalanced_frame()])
-    state = {}
+    state: dict[str, Any] = {}
     descriptors = [
         {"series_id": "source", "source_series_id": "source", "default_label": "Water"},
-        {"series_id": "copy", "source_series_id": "source", "source_kind": "source",
-         "default_label": "Water copy"},
+        {
+            "series_id": "copy",
+            "source_series_id": "source",
+            "source_kind": "source",
+            "default_label": "Water copy",
+        },
     ]
     output = tmp_path / "comparison.png"
     plot_orientation_profiles(
-        [profile], interface_view="all", output=output, show=False, capture_state=state,
-        series_ids=["source"], series_labels=["Water"], line_colors=["blue"],
-        series_enabled=[True], series_show_in_legend=[True], series_line_widths=[2],
-        series_markers=[""], series_fit_configs=[{"model": "off"}],
-        series_error_configs=[{"enabled": False}], series_normalization_modes=["none"],
-        series_normalization_values=[1], series_normalization_x_refs=[None],
+        [profile],
+        interface_view="all",
+        output=output,
+        show=False,
+        capture_state=state,
+        series_ids=["source"],
+        series_labels=["Water"],
+        line_colors=["blue"],
+        series_enabled=[True],
+        series_show_in_legend=[True],
+        series_line_widths=[2],
+        series_markers=[""],
+        series_fit_configs=[{"model": "off"}],
+        series_error_configs=[{"enabled": False}],
+        series_normalization_modes=["none"],
+        series_normalization_values=[1],
+        series_normalization_x_refs=[None],
         render_series_descriptors=descriptors,
         series_overrides_by_id={
             "source": {"line_kwargs": {"linestyle": "-"}},
@@ -190,9 +221,9 @@ def test_gui_defaults_to_distance_and_restores_it_after_full_cell(monkeypatch):
     monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
 
     for initial_view in ("folded", "full"):
-        inspected = []
+        inspected: list[bool] = []
 
-        def inspect(app):
+        def inspect(app, initial_view=initial_view, inspected=inspected):
             for window in app.topLevelWidgets():
                 if not window.isVisible() or not hasattr(window, "orientation_line_x_axis"):
                     continue
@@ -213,15 +244,18 @@ def test_gui_defaults_to_distance_and_restores_it_after_full_cell(monkeypatch):
 
         monkeypatch.setattr(QApplication, "exec", inspect)
         launch_plot_settings_panel(
-            title="Orientation view regression", analysis_name="orientation",
+            title="Orientation view regression",
+            analysis_name="orientation",
             initial_settings={
                 "interface_view": initial_view,
                 "_profile_filter_options": {
-                    "surface_layout_resolved": "symmetric", "surface_axis": "z",
+                    "surface_layout_resolved": "symmetric",
+                    "surface_axis": "z",
                     "surface_view_capabilities": ["full", "top", "bottom", "folded", "all"],
                 },
             },
-            on_preview=lambda settings: None, on_save=lambda name, settings: "",
+            on_preview=lambda settings: None,
+            on_save=lambda name, settings: "",
         )
         assert inspected
 

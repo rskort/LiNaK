@@ -1,5 +1,7 @@
 """Regressions for tiny previews and invalid FreeType font sizes."""
 
+from typing import Any
+
 from io import BytesIO
 
 import numpy as np
@@ -122,7 +124,7 @@ def test_unrelated_render_failure_is_not_reclassified(monkeypatch):
 
 @pytest.mark.parametrize("heatmap", [False, True])
 def test_shared_plot_functions_use_safe_figure_and_keep_mathtext(tmp_path, heatmap):
-    state = {}
+    state: dict[str, Any] = {}
     options = dict(
         title="Density",
         x_label=r"Distance ($\mathrm{\AA}$)",

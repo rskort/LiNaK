@@ -270,6 +270,23 @@ def _assert_metadata(actual, expected):
         assert actual == expected
 
 
+def test_cartesian_density_is_invariant_under_atom_reordering():
+    """Reordering must never reuse another element's cached atom indices."""
+    original = density_payloads("mobile")
+    reordered = density_payloads("reordered")
+    compared = 0
+    for left, right in zip(original, reordered):
+        if left["metadata"].get("coordinate_mode") != "axis" or "density" not in left["datasets"]:
+            continue
+        assert left["metadata"]["species"] == right["metadata"]["species"]
+        for name in ("bin_centers_A", "density", "number_density"):
+            np.testing.assert_allclose(
+                left["datasets"][name], right["datasets"][name], rtol=2e-6, atol=1e-30
+            )
+        compared += 1
+    assert compared == 12  # Three Cartesian axes for H, O, Pt, and water COM.
+
+
 @pytest.mark.parametrize("case", CASES)
 @pytest.mark.parametrize("spill", [False, True])
 def test_density_outputs_match_prechange_baseline(case, spill, monkeypatch):

@@ -1411,14 +1411,16 @@ def test_compute_rdf_parallel_path_uses_thread_executor(monkeypatch):
     from linak.parallel import bounded_map
 
     def tracked_map(function, values, *, workers, **kwargs):
-        captured['max_workers'] = workers
+        captured["max_workers"] = workers
+
         def counted():
             for value in values:
-                captured['chunks'] += 1
+                captured["chunks"] += 1
                 yield value
+
         return bounded_map(function, counted(), workers=workers, **kwargs)
 
-    monkeypatch.setattr('linak.analysis.rdf.bounded_map', tracked_map)
+    monkeypatch.setattr("linak.analysis.rdf.bounded_map", tracked_map)
 
     profile = compute_rdf(frames, species_a="O", species_b="H", r_max=2.0, bin_width=1.0, threads=2)
 

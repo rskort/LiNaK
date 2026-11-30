@@ -133,8 +133,8 @@ def build_plot_profile_payload(profile_key: str, settings: dict[str, Any]) -> di
 
     if not isinstance(settings, dict):
         raise ValueError("Plot profile settings must be an object.")
-    settings = copy_settings(settings)
     validate_current_plot_settings(settings)
+    settings = copy_settings(settings)
     source_fields = _SOURCE_SELECTION_FIELDS_BY_PROFILE_KEY.get(str(profile_key), ())
     mapping_fields = _LEGACY_MAPPING_FIELDS_BY_PROFILE_KEY.get(str(profile_key), ())
     source_selection = {key: deepcopy(settings[key]) for key in source_fields if key in settings}

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..parallel import analysis_execution, timed_stage
+from ..parallel import analysis_execution
 
 from ..plot.rendering import PlotFigure
 
@@ -95,7 +95,7 @@ from ..plot.plotting import (
 )
 from ..utils import axis_to_index, ensure_positive
 
-from .interface_alignment import (InterfaceReference, InterfaceReferenceCollector, alignment_metadata)
+from .interface_alignment import InterfaceReference, InterfaceReferenceCollector, alignment_metadata
 from .uncertainty import time_step_fs
 
 LOGGER = logging.getLogger(__name__)
@@ -1097,7 +1097,7 @@ def compute_position_profile(
     min_molecule_frames: int = DEFAULT_MIN_MOLECULE_FRAMES,
     oh_topology_stride: int = H2O_VALIDATION_STRIDE,
     oh_topology_backend: str = "auto",
-    threads: int | None = 1,
+    threads: int | None = None,
     memory_budget_mib: float | None = None,
 ) -> PositionProfile:
     """Compute one atom-resolved position profile."""
@@ -1164,7 +1164,7 @@ def compute_position_profiles(
     min_molecule_frames: int = DEFAULT_MIN_MOLECULE_FRAMES,
     oh_topology_stride: int = H2O_VALIDATION_STRIDE,
     oh_topology_backend: str = "auto",
-    threads: int | None = 1,
+    threads: int | None = None,
     memory_budget_mib: float | None = None,
 ) -> list[PositionProfile]:
     """Compute one or more atom-resolved position profiles."""
@@ -1491,9 +1491,14 @@ def _merge_position_profiles(
         payload["metadata"].update(dict(additional_metadata or {}))
     try:
         _source, stored = read_profile_payloads(output_path, analysis="position", label="Position")
-        existing: list[dict[str, Any]] = [{"datasets": dict(data), "metadata": dict(meta),
-                     "interface_reference": InterfaceReference.from_metadata(meta, output_path)}
-                    for data, meta in stored]
+        existing: list[dict[str, Any]] = [
+            {
+                "datasets": dict(data),
+                "metadata": dict(meta),
+                "interface_reference": InterfaceReference.from_metadata(meta, output_path),
+            }
+            for data, meta in stored
+        ]
         error = _position_collection_compatibility_error(existing, incoming)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         error = str(exc)
@@ -1541,7 +1546,6 @@ def _merge_position_profiles(
     return output_path
 
 
-@timed_stage("writing")
 def save_position_profiles(
     profiles: list[PositionProfile],
     output: str | Path,
@@ -3155,13 +3159,23 @@ def _plot_position_projection(
                 breaks[1:] = ~visible_mask[:-1]
                 if profile.periodic_crossings is not None:
                     breaks |= profile.periodic_crossings[:, atom_column]
-                projection_export.append({
-                    "series_id": str(option_index),
-                    "series_label": descriptor_label,
-                    "atom_index": int(profile.atom_indices[atom_column]),
-                    "samples": np.column_stack((profile.frame_index[visible_mask], profile.time_ps[visible_mask],
-                        x_values[visible_mask], y_values[visible_mask], value_values[visible_mask], breaks[visible_mask])),
-                })
+                projection_export.append(
+                    {
+                        "series_id": str(option_index),
+                        "series_label": descriptor_label,
+                        "atom_index": int(profile.atom_indices[atom_column]),
+                        "samples": np.column_stack(
+                            (
+                                profile.frame_index[visible_mask],
+                                profile.time_ps[visible_mask],
+                                x_values[visible_mask],
+                                y_values[visible_mask],
+                                value_values[visible_mask],
+                                breaks[visible_mask],
+                            )
+                        ),
+                    }
+                )
 
             visible_x = np.asarray(x_values[visible_mask], dtype=float)
             visible_y = np.asarray(y_values[visible_mask], dtype=float)
@@ -3527,8 +3541,11 @@ def _plot_position_projection(
                     "legend_loc": legend_loc,
                     "annotations_summary": annotation_summaries,
                     "plotted_projection": projection_export,
-                    "interface_alignments": {p.interface_reference.reference_id: p.interface_alignment_metadata
-                        for p in profiles if p.interface_reference and p.interface_alignment_metadata},
+                    "interface_alignments": {
+                        p.interface_reference.reference_id: p.interface_alignment_metadata
+                        for p in profiles
+                        if p.interface_reference and p.interface_alignment_metadata
+                    },
                     "projection_x": resolved_projection_x,
                     "projection_y": resolved_projection_y,
                     "projection_value": resolved_projection_value,
@@ -3613,8 +3630,14 @@ def _position_profile_for_interface_view(
     )
 
 
-def _aligned_position_profiles(profiles, interface_alignments, interface_view, component, projection_x, projection_y):
-    if not interface_alignments or str(interface_view).strip().lower() == "full" or _normalize_component_token(component) != "2d-projection":
+def _aligned_position_profiles(
+    profiles, interface_alignments, interface_view, component, projection_x, projection_y
+):
+    if (
+        not interface_alignments
+        or str(interface_view).strip().lower() == "full"
+        or _normalize_component_token(component) != "2d-projection"
+    ):
         return profiles
     from .interface_alignment import alignment_for_reference, align_position_profile
 
@@ -3622,8 +3645,13 @@ def _aligned_position_profiles(profiles, interface_alignments, interface_view, c
     for profile in profiles:
         alignment = alignment_for_reference(profile.interface_reference, interface_alignments)
         if alignment is not None:
-            if profile.axis in (str(projection_x or "x").strip().lower(), str(projection_y or "y").strip().lower()):
-                raise ValueError("Choose Distance for the interface-normal axis when using interface alignment.")
+            if profile.axis in (
+                str(projection_x or "x").strip().lower(),
+                str(projection_y or "y").strip().lower(),
+            ):
+                raise ValueError(
+                    "Choose Distance for the interface-normal axis when using interface alignment."
+                )
             profile = align_position_profile(profile, alignment)
         result.append(profile)
     return result
@@ -3726,14 +3754,29 @@ def plot_position_profile(
     alignment_x: str | None
     alignment_y: str | None
     if view_mapping is not None:
-        aligned_mapping = resolve_position_plot_mapping(mapping=view_mapping, component=component,
-            projection_x=projection_x, projection_y=projection_y)
+        aligned_mapping = resolve_position_plot_mapping(
+            mapping=view_mapping,
+            component=component,
+            projection_x=projection_x,
+            projection_y=projection_y,
+        )
         alignment_component = str(aligned_mapping.renderer_options.get("component") or component)
         alignment_x = aligned_mapping.renderer_options.get("projection_x")
         alignment_y = aligned_mapping.renderer_options.get("projection_y")
     else:
-        alignment_component, alignment_x, alignment_y = str(component or "distance"), projection_x, projection_y
-    profile = _aligned_position_profiles([profile], interface_alignments, interface_view, alignment_component, alignment_x, alignment_y)[0]
+        alignment_component, alignment_x, alignment_y = (
+            str(component or "distance"),
+            projection_x,
+            projection_y,
+        )
+    profile = _aligned_position_profiles(
+        [profile],
+        interface_alignments,
+        interface_view,
+        alignment_component,
+        alignment_x,
+        alignment_y,
+    )[0]
     normalized_interface_view = str(interface_view).strip().lower()
     if normalized_interface_view == "all":
         raise ValueError(
@@ -4122,14 +4165,29 @@ def plot_position_profiles(
     alignment_x: str | None
     alignment_y: str | None
     if view_mapping is not None:
-        aligned_mapping = resolve_position_plot_mapping(mapping=view_mapping, component=component,
-            projection_x=projection_x, projection_y=projection_y)
+        aligned_mapping = resolve_position_plot_mapping(
+            mapping=view_mapping,
+            component=component,
+            projection_x=projection_x,
+            projection_y=projection_y,
+        )
         alignment_component = str(aligned_mapping.renderer_options.get("component") or component)
         alignment_x = aligned_mapping.renderer_options.get("projection_x")
         alignment_y = aligned_mapping.renderer_options.get("projection_y")
     else:
-        alignment_component, alignment_x, alignment_y = str(component or "distance"), projection_x, projection_y
-    profiles = _aligned_position_profiles(profiles, interface_alignments, interface_view, alignment_component, alignment_x, alignment_y)
+        alignment_component, alignment_x, alignment_y = (
+            str(component or "distance"),
+            projection_x,
+            projection_y,
+        )
+    profiles = _aligned_position_profiles(
+        profiles,
+        interface_alignments,
+        interface_view,
+        alignment_component,
+        alignment_x,
+        alignment_y,
+    )
     normalized_interface_view = str(interface_view).strip().lower()
     if normalized_interface_view not in {"full", "folded", "top", "bottom", "all"}:
         raise ValueError("interface_view must be full, folded, top, bottom, or all.")

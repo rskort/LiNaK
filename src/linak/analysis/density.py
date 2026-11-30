@@ -22,7 +22,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, replace
 import logging
 import math
-from ..parallel import analysis_execution, batches, bounded_map, frame_batch_size, stage_workers, timed_stage
+from ..parallel import analysis_execution, batches, bounded_map, frame_batch_size, stage_workers
 from ..cancellation import check_cancelled
 from pathlib import Path
 import re
@@ -123,7 +123,7 @@ from .water import (
     water_axis_values_per_frame as _water_axis_values_per_frame_impl,
 )
 
-from .interface_alignment import (InterfaceReference, InterfaceReferenceCollector, alignment_metadata)
+from .interface_alignment import InterfaceReference, InterfaceReferenceCollector, alignment_metadata
 from .uncertainty import BlockData, combine_side_statistics, scale_blocks
 
 LOGGER = logging.getLogger(__name__)
@@ -257,6 +257,8 @@ class DensityGridProfile:
     geometry_groups: list[dict[str, Any]] | None = None
     interface_reference: InterfaceReference | None = None
     interface_alignment_metadata: dict[str, Any] | None = None
+
+    _projection_registration: Any = None
 
     def __post_init__(self) -> None:
         if _is_nearest_distribution(self):
@@ -695,16 +697,25 @@ class _DensityLineAccumulator:
             )
         if self.normalization_cache.frames is not None and self.surface_reference is None:
             frames = self.normalization_cache.frames
-            key = (self.normalization_cache.axis_index, self.bin_edges.tobytes(),
-                   self.coordinate_mode,
-                   None if self.surface_estimate is None else self.surface_estimate.frame_values.tobytes())
+            key = (
+                self.normalization_cache.axis_index,
+                self.bin_edges.tobytes(),
+                self.coordinate_mode,
+                None
+                if self.surface_estimate is None
+                else self.surface_estimate.frame_values.tobytes(),
+            )
             volumes = None if self.volume_cache is None else self.volume_cache.get(key)
             if volumes is None:
                 volumes = bin_volumes_for_frames(
-                    frames, self.bin_edges, self.normalization_cache.axis_index,
-                    shifts=(self.surface_estimate.frame_values
-                            if self.coordinate_mode == "distance" and self.surface_estimate is not None
-                            else None),
+                    frames,
+                    self.bin_edges,
+                    self.normalization_cache.axis_index,
+                    shifts=(
+                        self.surface_estimate.frame_values
+                        if self.coordinate_mode == "distance" and self.surface_estimate is not None
+                        else None
+                    ),
                 )
                 if self.volume_cache is not None:
                     self.volume_cache[key] = volumes
@@ -739,7 +750,6 @@ class _DensityLineAccumulator:
     def bin_end(self) -> float:
         return float(self.bin_edges[-1])
 
-    @timed_stage("reduction")
     def update(
         self,
         *,
@@ -811,7 +821,6 @@ class _DensityLineAccumulator:
             block_index_by_frame=block_index_by_frame,
         )
 
-    @timed_stage("reduction")
     def finalize(self, *, n_frames: int) -> DensityProfile:
         assert self.mass_histogram_sum is not None
         assert self.entity_histogram_sum is not None
@@ -976,7 +985,6 @@ class _DensityHeatmapAccumulator:
     def y_bin_count(self) -> int:
         return int(self.y_bin_edges.size - 1)
 
-    @timed_stage("reduction")
     def update(
         self,
         *,
@@ -1049,7 +1057,6 @@ class _DensityHeatmapAccumulator:
             self.framewise_mass_density_sum += per_frame_mass_histogram / frame_volume
             self.framewise_entity_density_sum += per_frame_entity_histogram / frame_volume
 
-    @timed_stage("reduction")
     def finalize(self, *, n_frames: int) -> DensityHeatmapProfile:
         assert self.mass_histogram_sum is not None
         assert self.entity_histogram_sum is not None
@@ -1397,12 +1404,24 @@ class _DensitySparseGridAccumulator:
                 rows["group"] = self.geometry_table[1][frame_index]
                 self._geometry.add(rows)
 
-    @timed_stage("reduction")
-    def update(self, *, positions, distance_values, masses, frame_index, validation_plan,
-               interface_side=None):
-        rows = self.prepare_rows(positions=positions, distance_values=distance_values,
-                                 masses=masses, frame_index=frame_index,
-                                 validation_plan=validation_plan, interface_side=interface_side)
+    def update(
+        self,
+        *,
+        positions,
+        distance_values,
+        masses,
+        frame_index,
+        validation_plan,
+        interface_side=None,
+    ):
+        rows = self.prepare_rows(
+            positions=positions,
+            distance_values=distance_values,
+            masses=masses,
+            frame_index=frame_index,
+            validation_plan=validation_plan,
+            interface_side=interface_side,
+        )
         self.add_rows(rows, frame_index)
 
     def _finish_geometry(self) -> list[dict[str, Any]] | None:
@@ -1448,7 +1467,6 @@ class _DensitySparseGridAccumulator:
             result.append(group)
         return result
 
-    @timed_stage("reduction")
     def finalize(self, *, n_frames: int) -> DensityGridProfile:
         try:
             run = self._total.finish()
@@ -1808,6 +1826,23 @@ def _update_density_statistics_moments(
     density_array = np.asarray(density_values, dtype=float)
     finite = np.isfinite(density_array)
     moments.point_count += np.rint(histogram_array).astype(int)
+    if np.all(finite):
+        # Avoid repeated boolean gathers/scatters for the usual fully finite
+        # frame. Keep frame order and the same per-bin arithmetic.
+        moments.sample_n += 1
+        moments.sample_sum += density_array
+        moments.sample_sumsq += density_array**2
+        if (
+            block_index_by_frame is not None
+            and moments.block_sum is not None
+            and moments.block_n is not None
+            and 0 <= frame_index < block_index_by_frame.size
+        ):
+            block_index = int(block_index_by_frame[frame_index])
+            if block_index >= 0:
+                moments.block_sum[block_index] += density_array
+                moments.block_n[block_index] += 1
+        return
     if not np.any(finite):
         return
     moments.sample_n[finite] += 1
@@ -1849,7 +1884,7 @@ def _finalize_density_statistics_moments(
         sample_sumsq=moments.sample_sumsq,
         resampling=(
             None
-            if moments.block_frames is None
+            if moments.block_frames is None or moments.block_sum is None or moments.block_n is None
             else BlockData(
                 moments.block_sum[..., None],
                 moments.block_n[..., None],
@@ -3360,9 +3395,7 @@ def compute_density_profile(
                 surface_reference,
                 np.asarray(values, dtype=float),
                 frame_index=frame_index,
-                substrate_mask=_density_substrate_mask(
-                    surface_reference, frame, species_label
-                ),
+                substrate_mask=_density_substrate_mask(surface_reference, frame, species_label),
                 target_positions=_nearest_density_targets(
                     surface_reference, frame, species_label, oh_cutoff
                 ),
@@ -4193,28 +4226,55 @@ def _compute_all_density_profiles_streaming(
             [target.species_label for target in target_specs if target.selection_kind == "element"]
         )
         selection_chunk_size = frame_batch_size(len(frames[0]) * len(target_specs) * 128)
-        selection_workers = stage_workers('density.selection',
+        selection_workers = stage_workers(
+            "density.selection",
             (len(frames) + selection_chunk_size - 1) // selection_chunk_size,
-            bytes_per_task=max(8 * 1024 * 1024, len(frames[0]) * selection_chunk_size * len(target_specs) * 128),
-            serial_reason='nearest-surface provider is coordinated'
-            if surface_reference is not None and surface_reference.distance_mode == 'nearest-atom' else None)
-        if selection_workers > 1 and any(target.selection_kind == 'molecule' for target in target_specs):
+            bytes_per_task=max(
+                8 * 1024 * 1024, len(frames[0]) * selection_chunk_size * len(target_specs) * 128
+            ),
+            serial_reason="nearest-surface provider is coordinated"
+            if surface_reference is not None and surface_reference.distance_mode == "nearest-atom"
+            else None,
+        )
+        if selection_workers > 1 and any(
+            target.selection_kind == "molecule" for target in target_specs
+        ):
             run_topology_cache.select(frames[0], frame_index=0)
+
         def select_batch(chunk):
             topology = OHTopologyCache(oh_cutoff=oh_cutoff, backend=oh_topology_backend)
-            selector = _DensityElementSelector([target.species_label for target in target_specs
-                                                if target.selection_kind == 'element'])
+            selector = _DensityElementSelector(
+                [
+                    target.species_label
+                    for target in target_specs
+                    if target.selection_kind == "element"
+                ]
+            )
             result = []
             for frame_index, frame in chunk:
-                selections = _select_density_targets_in_frame(frame, frame_index=frame_index,
-                    target_specs=target_specs, topology_cache=topology, element_selector=selector,
-                    wrap_positions_to_cell=wrap_positions_to_cell)
-                components = _nearest_selection_components(surface_reference, selections, frame_index)
+                selections = _select_density_targets_in_frame(
+                    frame,
+                    frame_index=frame_index,
+                    target_specs=target_specs,
+                    topology_cache=topology,
+                    element_selector=selector,
+                    wrap_positions_to_cell=wrap_positions_to_cell,
+                )
+                components = _nearest_selection_components(
+                    surface_reference, selections, frame_index
+                )
                 result.append((frame_index, frame, selections, components))
             return result
 
-        with ProgressBar(desc="Preparing density bins", total=len(frames), unit="frame") as progress:
-            results = bounded_map(select_batch, batches(enumerate(frames), selection_chunk_size), workers=selection_workers, stage='density.selection')
+        with ProgressBar(
+            desc="Preparing density bins", total=len(frames), unit="frame"
+        ) as progress:
+            results = bounded_map(
+                select_batch,
+                batches(enumerate(frames), selection_chunk_size),
+                workers=selection_workers,
+                stage="density.selection",
+            )
             for chunk in results:
                 for frame_index, frame, frame_selections, shared_components in chunk:
                     for target in target_specs:
@@ -4226,7 +4286,9 @@ def _compute_all_density_profiles_streaming(
                         bounds.mark_frame_active(frame_index)
                         for ax in raw_axes:
                             bounds.update_axis(ax, positions[:, axis_indices[ax]])
-                        raw_distance_axis = np.asarray(positions[:, surface_axis_index], dtype=float)
+                        raw_distance_axis = np.asarray(
+                            positions[:, surface_axis_index], dtype=float
+                        )
                         if target.species_label in shared_components:
                             distance_values = shared_components[target.species_label][0]
                         elif surface_reference is not None and surface_reference.uses_distance:
@@ -4593,25 +4655,32 @@ def _compute_all_density_profiles_streaming(
                 )
 
         profiles: list[DensityProfile | DensityHeatmapProfile | DensityGridProfile] = []
-        frame_payload_bytes = (
-            len(frames[0]) * len(active_targets) * 256
-            + sum(accumulator.n_bins * 16 for values in line_accumulators_by_target.values()
-                  for _axis, accumulator in values)
+        frame_payload_bytes = len(frames[0]) * len(active_targets) * 256 + sum(
+            accumulator.n_bins * 16
+            for values in line_accumulators_by_target.values()
+            for _axis, accumulator in values
         )
         chunk_size = frame_batch_size(frame_payload_bytes)
         worker_count = stage_workers(
-            'density.frames', (len(frames) + chunk_size - 1) // chunk_size,
+            "density.frames",
+            (len(frames) + chunk_size - 1) // chunk_size,
             bytes_per_task=max(8 * 1024 * 1024, frame_payload_bytes * chunk_size),
-            serial_reason='nearest-surface provider is coordinated' if nearest_distance else None,
+            serial_reason="nearest-surface provider is coordinated" if nearest_distance else None,
         )
-        if worker_count > 1 and any(target.selection_kind == 'molecule' for target in active_targets):
+        if worker_count > 1 and any(
+            target.selection_kind == "molecule" for target in active_targets
+        ):
             run_topology_cache.select(frames[0], frame_index=0)
 
         def prepare_batch(chunk):
             local_topology = OHTopologyCache(oh_cutoff=oh_cutoff, backend=oh_topology_backend)
-            local_selector = _DensityElementSelector([
-                target.species_label for target in active_targets if target.selection_kind == 'element'
-            ])
+            local_selector = _DensityElementSelector(
+                [
+                    target.species_label
+                    for target in active_targets
+                    if target.selection_kind == "element"
+                ]
+            )
             result = []
             for frame_index, frame in chunk:
                 line_updates, heatmap_updates, grid_updates = [], [], []
@@ -4686,34 +4755,48 @@ def _compute_all_density_profiles_streaming(
                                 positions[:, axis_indices[axis_key]], dtype=float
                             )
                         histograms = _bincount_1d_histograms(
-                            values=axis_values, masses=accumulator_masses,
-                            bin_start=accumulator.bin_start, bin_width=accumulator.bin_width,
-                            n_bins=accumulator.n_bins, bin_end=accumulator.bin_end,
+                            values=axis_values,
+                            masses=accumulator_masses,
+                            bin_start=accumulator.bin_start,
+                            bin_width=accumulator.bin_width,
+                            n_bins=accumulator.n_bins,
+                            bin_end=accumulator.bin_end,
                             entity_weights=entity_weights,
                         )
-                        line_updates.append((accumulator, dict(
-                            axis_values=axis_values,
-                            masses=accumulator_masses,
-                            frame_index=frame_index,
-                            validation_plan=validation_plan,
-                            block_index_by_frame=block_index_by_frame,
-                            entity_weights=entity_weights, histograms=histograms,
-                        )))
+                        line_updates.append(
+                            (
+                                accumulator,
+                                dict(
+                                    axis_values=axis_values,
+                                    masses=accumulator_masses,
+                                    frame_index=frame_index,
+                                    validation_plan=validation_plan,
+                                    block_index_by_frame=block_index_by_frame,
+                                    entity_weights=entity_weights,
+                                    histograms=histograms,
+                                ),
+                            )
+                        )
                     for plane_axes, heatmap_accumulator in heatmap_accumulators_by_target[
                         target.species_label
                     ]:
-                        heatmap_updates.append((heatmap_accumulator, dict(
-                            x_values=np.asarray(
-                                positions[:, axis_indices[plane_axes[0]]], dtype=float
-                            ),
-                            y_values=np.asarray(
-                                positions[:, axis_indices[plane_axes[1]]], dtype=float
-                            ),
-                            masses=mass_array,
-                            frame_index=frame_index,
-                            validation_plan=validation_plan,
-                            frame=frame,
-                        )))
+                        heatmap_updates.append(
+                            (
+                                heatmap_accumulator,
+                                dict(
+                                    x_values=np.asarray(
+                                        positions[:, axis_indices[plane_axes[0]]], dtype=float
+                                    ),
+                                    y_values=np.asarray(
+                                        positions[:, axis_indices[plane_axes[1]]], dtype=float
+                                    ),
+                                    masses=mass_array,
+                                    frame_index=frame_index,
+                                    validation_plan=validation_plan,
+                                    frame=frame,
+                                ),
+                            )
+                        )
                     grid_accumulator = grid_accumulator_by_target.get(target.species_label)
                     if grid_accumulator is not None:
                         grid_interface_side = None
@@ -4743,7 +4826,9 @@ def _compute_all_density_profiles_streaming(
             ProgressBar(desc="Binning density frames", total=len(frames), unit="frame") as progress,
         ):
             chunks = batches(enumerate(frames), chunk_size)
-            for results in bounded_map(prepare_batch, chunks, workers=worker_count, stage='density.frames'):
+            for results in bounded_map(
+                prepare_batch, chunks, workers=worker_count, stage="density.frames"
+            ):
                 for frame_index, frame, lines, heatmaps, grids in results:
                     reference_collector.observe(frame_index, frame)
                     for accumulator, arguments in lines:
@@ -4828,7 +4913,7 @@ def compute_all_density_profiles(
     oh_cutoff: float = H2O_OH_CUTOFF_A,
     min_molecule_frames: int = DEFAULT_MIN_MOLECULE_FRAMES,
     oh_topology_backend: str = "auto",
-    threads: int | None = 1,
+    threads: int | None = None,
     memory_budget_mib: float | None = None,
 ) -> list[DensityProfile | DensityHeatmapProfile | DensityGridProfile]:
     return _compute_all_density_profiles_streaming(
@@ -5221,7 +5306,6 @@ def save_density_profile(
     return output_path
 
 
-@timed_stage("writing")
 def save_density_profiles(
     profiles: Sequence[DensityProfile | DensityHeatmapProfile | DensityGridProfile],
     output: str | Path,
@@ -6086,8 +6170,9 @@ def _density_grid_target_indices(
     centers = _density_grid_axis_centers(profile, axis_id)
     center_values = centers[np.asarray(source_indices, dtype=int)]
     if not np.allclose(np.diff(target_edges), target_bin_width, rtol=1e-10, atol=1e-12):
-        return np.clip(np.searchsorted(target_edges, center_values, side="right") - 1,
-                       0, len(target_edges) - 2)
+        return np.clip(
+            np.searchsorted(target_edges, center_values, side="right") - 1, 0, len(target_edges) - 2
+        )
     return _uniform_bin_indices(
         center_values,
         bin_start=float(target_edges[0]),
@@ -6452,15 +6537,17 @@ def density_grid_to_line_profile(
 
 def _aligned_density_grids(profiles, axes, interface_alignments):
     from .interface_alignment import alignment_for_reference
-    from .interface_density import align_density_grid
+    from .interface_projection import defer_density_alignment
 
     result = []
     for profile in profiles:
         alignment = alignment_for_reference(profile.interface_reference, interface_alignments)
         if alignment is not None:
             if profile.surface_axis in tuple(str(axis).strip().lower() for axis in axes):
-                raise ValueError("Choose Distance for the interface-normal axis when using interface alignment.")
-            profile = align_density_grid(profile, alignment)
+                raise ValueError(
+                    "Choose Distance for the interface-normal axis when using interface alignment."
+                )
+            profile = defer_density_alignment(profile, alignment)
         result.append(profile)
     return result
 
@@ -6494,7 +6581,11 @@ def density_grid_to_heatmap_profile(
         profile.surface_reference is not None and profile.surface_reference.is_symmetric
     )
     paired_symmetric = symmetric and _density_grid_has_paired_geometry(profile)
-    distance_relevant = "distance" in {x_key, y_key} or "distance" in normalized_filters or bool(profile.interface_alignment_metadata)
+    distance_relevant = (
+        "distance" in {x_key, y_key}
+        or "distance" in normalized_filters
+        or bool(profile.interface_alignment_metadata)
+    )
     if symmetric and distance_relevant and not paired_symmetric:
         raise ValueError(
             "This symmetric density grid predates paired per-geometry normalization data. "
@@ -6756,8 +6847,12 @@ def density_grids_to_averaged_heatmap_profile(
                 side_values[f"{side}_number_density"] = sum(w * v[1] for w, v in zip(weights, sv))
         return replace(
             template,
-            interface_alignment_metadata={p.interface_reference.reference_id: p.interface_alignment_metadata
-                for p in profiles if p.interface_alignment_metadata and p.interface_reference} or None,
+            interface_alignment_metadata={
+                p.interface_reference.reference_id: p.interface_alignment_metadata
+                for p in profiles
+                if p.interface_alignment_metadata and p.interface_reference
+            }
+            or None,
             units="g/Angstrom^2",
             x_bin_edges=x_edges,
             y_bin_edges=y_edges,
@@ -6790,7 +6885,11 @@ def density_grids_to_averaged_heatmap_profile(
     all_paired_symmetric = all_symmetric and all(
         _density_grid_has_paired_geometry(profile) for profile in profiles
     )
-    distance_relevant = "distance" in {x_key, y_key} or "distance" in normalized_filters or any(p.interface_alignment_metadata for p in profiles)
+    distance_relevant = (
+        "distance" in {x_key, y_key}
+        or "distance" in normalized_filters
+        or any(p.interface_alignment_metadata for p in profiles)
+    )
     top_mass_sum_total = np.zeros(total_bins, dtype=float) if all_paired_symmetric else None
     bottom_mass_sum_total = np.zeros(total_bins, dtype=float) if all_paired_symmetric else None
     top_entity_sum_total = np.zeros(total_bins, dtype=float) if all_paired_symmetric else None
@@ -7023,8 +7122,12 @@ def density_grids_to_averaged_heatmap_profile(
     )
     display_species = species or profiles[0].species
     return DensityHeatmapProfile(
-        interface_alignment_metadata={p.interface_reference.reference_id: p.interface_alignment_metadata
-            for p in profiles if p.interface_alignment_metadata and p.interface_reference} or None,
+        interface_alignment_metadata={
+            p.interface_reference.reference_id: p.interface_alignment_metadata
+            for p in profiles
+            if p.interface_alignment_metadata and p.interface_reference
+        }
+        or None,
         plane=f"{x_key}{y_key}",
         plane_axes=(x_key, y_key),
         species=f"{display_species} averaged {x_key.upper()}/{y_key.upper()}",
@@ -7879,6 +7982,128 @@ def plot_density_profile(
     )
 
 
+def _plot_density_mask_profiles(profiles, options):
+    """Render each source field as an independently styled density layer."""
+    from ..plot.plotting import default_series_colors, plot_heatmap_series
+
+    descriptors = list(options.get("render_series_descriptors") or [])
+    ids = options.get("series_ids") or [f"density-mask:{p.species}" for p in profiles]
+    overrides = options.get("series_overrides_by_id") or {}
+    palette = default_series_colors(max(1, len(profiles)))
+    layers = []
+    first = profiles[0] if profiles else None
+    for index, profile in enumerate(profiles):
+        if not isinstance(profile, DensityHeatmapProfile):
+            raise ValueError("Density masks require 2D density fields.")
+        if first is not None and tuple(profile.plane_axes) != tuple(first.plane_axes):
+            raise ValueError("Overlapping density masks must use the same coordinate axes.")
+        series_id = str(ids[index])
+        descriptor: dict[str, Any] = next(
+            (d for d in descriptors if d.get("series_id") == series_id), {}
+        )
+        override = overrides.get(series_id, {})
+        values, units, prefix = _density_heatmap_z_data(
+            profile, quantity=options["runtime_quantity"]
+        )
+        species = str(descriptor.get("density_species") or profile.species)
+        label = _density_species_display_label(species)
+        labels = options.get("series_labels")
+        if labels is not None and index < len(labels):
+            label = labels[index] or label
+        color = palette[index]
+        colors = options.get("line_colors")
+        if colors is not None and index < len(colors):
+            color = colors[index] or color
+        enabled = options.get("series_enabled")
+        legend_flags = options.get("series_show_in_legend")
+        layers.append(
+            {
+                "series_id": series_id,
+                "species": species,
+                "series_label": override.get("label_override") or label,
+                "color": override.get("color") or descriptor.get("default_color") or color,
+                "alpha": override.get("alpha", 1.0),
+                "enabled": override.get(
+                    "enabled",
+                    enabled[index] if enabled is not None and index < len(enabled) else True,
+                ),
+                "show_in_legend": override.get(
+                    "show_in_legend",
+                    legend_flags[index]
+                    if legend_flags is not None and index < len(legend_flags)
+                    else True,
+                ),
+                "x_edges": profile.x_bin_edges,
+                "y_edges": profile.y_bin_edges,
+                "values": values,
+                "value_label": f"{prefix} ({_format_plot_density_units(units)})",
+                "heatmap": override.get("heatmap") or {},
+            }
+        )
+
+    def axis_label(index):
+        axis = first.plane_axes[index] if first is not None else ("x", "y")[index]
+        if axis == "distance":
+            return (
+                "Nearest surface-atom distance"
+                if _is_nearest_distribution(first)
+                else "Surface-plane distance"
+            ) + " (A)"
+        return f"{axis.upper()} (A)"
+
+    keys = (
+        "output",
+        "show",
+        "show_blocking",
+        "keep_figure_open",
+        "preferred_backend",
+        "style",
+        "x_lim",
+        "y_lim",
+        "x_ticks",
+        "y_ticks",
+        "x_tick_rotation",
+        "y_tick_rotation",
+        "x_label_font_size",
+        "y_label_font_size",
+        "x_label_pad",
+        "y_label_pad",
+        "title_pad",
+        "title_visible",
+        "ticks_visible",
+        "capture_state",
+        "matplotlib_rc",
+        "figure_kwargs",
+        "axes_kwargs",
+        "grid_kwargs",
+        "tick_params_kwargs",
+        "tight_layout_kwargs",
+        "savefig_kwargs",
+        "suppress_output_log",
+        "annotations",
+        "legend",
+        "legend_title",
+        "legend_loc",
+        "legend_kwargs",
+    )
+    kwargs = {key: options[key] for key in keys if key in options}
+    if kwargs.get("legend") is None:
+        kwargs["legend"] = True
+    return plot_heatmap_series(
+        np.array([0.0, 1.0]),
+        np.array([0.0, 1.0]),
+        np.zeros((1, 1)),
+        heatmap_layers=layers,
+        title=options.get("title") or "Density",
+        x_label=resolve_explicit_plot_text(options.get("x_label"), axis_label(0)),
+        y_label=resolve_explicit_plot_text(options.get("y_label"), axis_label(1)),
+        capture_state_extra={
+            "interface_alignments": getattr(first, "interface_alignment_metadata", None)
+        },
+        **kwargs,
+    )
+
+
 def plot_density_profiles(
     profiles: Sequence[DensityProfile | DensityHeatmapProfile]
     | DensityProfile
@@ -8179,6 +8404,9 @@ def plot_density_profiles(
                     expanded_overrides[f"{source_id}::interface:{view_token}"] = expanded_override
             series_overrides_by_id = expanded_overrides
     if not profiles:
+        if "heatmap" in str(getattr(view_mapping, "view_type_id", "")):
+            runtime_quantity = quantity
+            return _plot_density_mask_profiles([], locals())
         raise ValueError("At least one density profile is required.")
     first_profile = profiles[0]
     mapping_x_mode = (
@@ -8228,10 +8456,12 @@ def plot_density_profiles(
                 )
         runtime_x_mode = "axis"
     if resolved_mapping.is_heatmap:
-        if len(profiles) != 1:
-            raise ValueError(
-                "Density heatmap rendering currently supports one selected heatmap field at a time."
-            )
+        if (
+            len(profiles) != 1
+            or render_series_descriptors is not None
+            or series_overrides_by_id is not None
+        ):
+            return _plot_density_mask_profiles(profiles, locals())
         return plot_density_profile(
             profiles[0],
             output=output,
@@ -9396,7 +9626,18 @@ def _geometry_project_density(
     _area_cache: dict[tuple[float, ...], np.ndarray] | None = None,
     _volume_cache: dict[tuple[object, ...], np.ndarray] | None = None,
 ):
+    if getattr(profile, "_projection_registration", None) is not None:
+        from .interface_projection import project_registered_fields
+
+        result = project_registered_fields(profile, tuple(axes), tuple(edges), filters)
+        side = str(interface_view).strip().lower() or "folded"
+        if side == "all":
+            side = "folded"
+        if side not in result or side == "channels":
+            raise ValueError("interface_view must be full, folded, top, bottom, or all.")
+        return result[side]
     from ..plot.gui_session import report_progress
+
     report_progress("Calculating density")
     shape = tuple(len(e) - 1 for e in edges)
     normalized_axes = tuple(str(axis).strip().lower() for axis in axes)
@@ -9404,7 +9645,11 @@ def _geometry_project_density(
     normalized_view = str(interface_view).strip().lower() or "folded"
     if normalized_view not in {"full", "folded", "top", "bottom", "all"}:
         raise ValueError("interface_view must be full, folded, top, bottom, or all.")
-    distance_relevant = "distance" in normalized_axes or "distance" in filters or bool(profile.interface_alignment_metadata)
+    distance_relevant = (
+        "distance" in normalized_axes
+        or "distance" in filters
+        or bool(profile.interface_alignment_metadata)
+    )
     symmetric = bool(
         profile.surface_reference is not None and profile.surface_reference.is_symmetric
     )

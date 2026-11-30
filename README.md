@@ -2,18 +2,21 @@
 
 **LiNaK is currently still under active development. Any bugs, feedback, or feature requests are very welcome!**
 
-LiNaK is a lightweight Python toolkit for molecular dynamics trajectory analysis. The package is designed for electrochemical systems (e.g. a Pt(111)-surface with an electrolyte of water and cations), but many features are general-purpose and applicable to other MD contexts as well. It combines trajectory analysis, HDF5-based data storage, plotting, and a few practical CP2K/LAMMPS utilities behind one CLI.
+LiNaK is a lightweight Python toolkit for molecular dynamics trajectory analysis. The package is designed for electrochemical systems (e.g. a Pt(111)-surface with an electrolyte of water and cations), but many features are general-purpose and applicable to other MD contexts as well. It combines trajectory analysis, HDF5-based data storage, plotting, and a few practical CP2K/LAMMPS utilities through a CLI and the LiNaK Studio desktop application.
 
 <img src="assets/linak_gui_banner.svg" alt="LiNaK GUI banner" width="200">
 
-LiNaK's recommended path is the command-line `apply`/`compute`/`plot` workflow:
+Run `linak` to open **LiNaK Studio**, a tabbed application for inspecting trajectories and viewing computed results.
+Open HDF5 files directly, keep recent-file paths, and save plot profiles in the results.
+A portable Windows **LiNaK.exe** is also available through the [Windows build](docs/studio.md#portable-windows-application).
+
+Use the command line for computation, conversion, and automated plotting:
 - `linak compute`: generate LiNaK HDF5 analysis files
-- `linak plot`: plot LiNaK density, RDF, position, coordination, potential, and orientation HDF5 files by auto-detecting the analysis from the HDF5 metadata
-- `linak apply`: convert trajectories, pack simulation directories, apply PBC, or compress CP2K output files
+- `linak plot`: plot LiNaK density, RDF, position, coordination, potential, orientation, and temperature HDF5 files by auto-detecting the analysis from the HDF5 metadata
+- `linak apply`: convert trajectories, apply PBC, or compress CP2K output files
 - `linak hdf5` (`linak hd`, `linak h5`): inspect, combine, transform, and plot generic tabular HDF5 data
 
-`linak project` exists as an experimental workspace UI, but it is still WIP and
-is not the recommended workflow.
+See the [Studio guide](docs/studio.md) for file opening, tabs, preferences, and Windows packaging.
 
 Surface-aware analyses also support `--surface-distance-mode nearest-atom`: the
 shortest three-dimensional periodic distance to an eligible substrate atom,
@@ -28,7 +31,7 @@ Supported inputs include:
 - LAMMPS and CP2K input scripts (`.lmp`, and `.inp`, respectively)
 - CP2K Hartree cube files for potential analysis
 
-LiNaK targets stable CPython **3.9?3.14**, including Python 3.9. GitHub CI
+LiNaK targets stable CPython **3.9 through 3.14**, including Python 3.9. GitHub CI
 checks the supported versions on Linux, Windows and macOS. Future versions and
 prereleases are not advertised as supported. LiNaK is licensed under **Apache-2.0**.
 
@@ -84,22 +87,22 @@ You can also run `linak compute` directly on a raw trajectory without converting
 
 ```bash
 linak compute density traj.xyz
-linak plot traj.density.h5
+linak plot LiNaK_outputs/traj.density.h5
 
-linak compute density traj.xyz --species H2O
-linak plot traj.density.h5
+linak compute density traj.xyz --species H2O --output water.density.h5
+linak plot water.density.h5
 
 linak compute position traj.xyz --species O
-linak plot traj.position.h5
+linak plot LiNaK_outputs/traj.position.h5
 linak compute rdf traj.xyz --species O H
-linak plot traj.rdf.h5
+linak plot LiNaK_outputs/traj.rdf.h5
 linak compute coordination traj.xyz --species O H --cutoff-from-rdf
-linak plot traj.coordination.h5
+linak plot LiNaK_outputs/traj.coordination.h5
 linak compute orientation traj.xyz
-linak plot traj.orientation.h5
+linak plot LiNaK_outputs/traj.orientation.h5
 ```
 
-Run `linak` for information or `linak --help` for the full CLI overview.
+Run `linak` to open Studio or `linak --help` for the full CLI overview.
 
 Method documentation for the compute analyses lives under
 [`docs/`](docs/README.md). Those notes explain
@@ -186,13 +189,12 @@ Retry and Details. See [Studio startup and diagnostics](docs/studio-startup.md).
 
 Potential HDF5 files open in the same Studio. The default potential plot shows
 the stored `Water bulk`, `Fermi`, and `cSHE` series against `Record ID`, and
-each series can optionally add a linear-fit overlay from the `Series` page.
+each series can optionally add a linear-fit overlay from `Layers > Plot Layers`.
 
 The current Studio layout is organized as:
 - `Profiles`
 - `Data`
 - `Layers`
-- `Annotations`
 - `Figure`
 - `Advanced`
 
@@ -201,11 +203,11 @@ used to select, save, duplicate, rename, delete, import, and export those
 profiles. Figure export lives with the preview controls.
 
 `Layers` controls the plotted series themselves: visibility, labels, copies,
-groups, normalization, uncertainty, fits, cumulative averages, integration, and
-other per-layer display settings. Groups are live aggregations of their member
-layers, so changing a member layer updates the group on the next preview.
+normalization, uncertainty, fits, cumulative averages, integration, and
+other per-layer display settings. Species checkboxes control the visibility of
+their member trajectories. Custom aggregation groups are not supported.
 
-`Annotations` controls figure-level overlays such as text labels, guide lines,
+`Layers > Annotations` controls figure-level overlays such as text labels, guide lines,
 and arrows. These are stored in the plot profile, rendered in the live preview,
 and exported with the figure.
 
@@ -314,6 +316,12 @@ Detailed method notes:
 
 ### Performance and storage controls
 
+All compute commands choose worker counts automatically from the available
+CPUs, workload and memory budget. Use `--threads 1` for serial execution or
+`--threads N` to set an explicit worker limit; `--memory-budget-mib N` controls
+working memory. Routine worker details appear only at `--log-level DEBUG`.
+See [Automatic compute parallelism](docs/compute-parallelism.md).
+
 Analysis and conversion HDF5 output defaults to `--hdf5-compression fast`
 (LZF + shuffle). Use `balanced` for gzip level 4 or `none` when local I/O speed
 matters more than file size. Files record both the compression choice and the
@@ -345,7 +353,8 @@ back to ASE.
 `linak compute density` supports:
 - `--species O`: one element
 - `--species H2O`: molecular water density
-- `--species all`: one HDF5 file with one series per element, plus `H2O` when water is present
+- `--species all`: elemental, grouped raw-label, and active O/H molecular profiles in one HDF5 file
+- `--species mol:OH` (or `mol:H2O`, `mol:H3O`, `mol:H`, `mol:O`): a molecular selection
 
 Cell handling for density:
 - first use `--cell A B C` if provided
@@ -372,7 +381,9 @@ Use `--surface-elements` when LiNaK should only use specific atoms for surface d
 `linak compute rdf` supports repeatable `--species A B`, `--r-max`,
 `--bin-width`, and `--threads`. For example, `--species O H --species Pt O`
 computes two pairs in one run. Reversed RDF pairs are deduplicated. Dynamic
-free-H/OH molecule selection is not supported; see [RDF selection](docs/rdf.md).
+molecular selectors include `mol:H`, `mol:O`, `mol:OH`, `mol:H2O`, and
+`mol:H3O`; distances use molecular centers of mass and exclude pairs sharing
+member atoms. See [RDF selection](docs/rdf.md).
 RDF requires a usable cell volume, taken from
 explicit `--cell` first, then converted trajectory-HDF5 metadata, then
 simulation-input resolution, then any usable cell already embedded in the
@@ -414,7 +425,12 @@ the resolved periodic cell when available). Source trajectory files are not modi
 
 Species selection for position:
 - `--species O`: one species
-- omitted `--species`: LiNaK warns and computes one HDF5 file per detected species
+- `--species all` (also used when omitted): elemental, stored raw-label, and active
+  O/H molecular profiles in one `.position.h5` file
+- `--species mol:H2O`: track molecular centers of mass by their oxygen anchors
+
+Repeated compatible runs merge profiles into the same position file; incompatible
+sources or geometry receive a numbered filename. See [Position](docs/position.md).
 
 Surface handling for position uses the same logic as density (`--surface-layout`,
 `--surface-mode`, `--surface-elements`, `--include-fixed-surface-atoms`). Positive
@@ -530,6 +546,11 @@ installed. Use:
 - `--backend` to request a specific interactive Matplotlib backend (default is `QtAgg`, but it falls back to the best available backend if that one is not installed)
 
 The easiest, and recommended method to change plot styles is to use the interactive controls in Plot Studio. For more advanced users, or when using `--no-gui`, LiNaK supports a wide range of CLI options to customize plot styles and settings.
+
+Studio previews adapt drawing detail to the visible screen while retaining
+full-resolution calculations and exports. Zooming refines curves and heatmaps;
+large position plots keep their saved selections and bin sizes. See
+[Studio preview performance](docs/studio-performance.md) for rendering and cache behavior.
 
 `linak plot <analysis-file>.h5 -h` is also analysis-aware: when the input HDF5
 cleanly resolves to one LiNaK analysis, the help view shows the shared plot
@@ -649,11 +670,29 @@ with unique geometry and bins rather than frames times bins.
 ## Development
 
 ```bash
-ruff check .
-ruff format --check .
-mypy src tests
-pytest -q
+python dev.py ruff check .
+python dev.py ruff format --check .
+python dev.py mypy src tests
+python dev.py pytest -q
 ```
+
+Development commands use the disposable `.tmp/` directory for pytest files,
+preferences and logs, Python bytecode, Ruff/mypy caches, Matplotlib settings,
+installer caches, and subprocess scratch files. You can delete the entire folder
+when tests and builds have stopped; the next command recreates it. Use the
+`dev.py` launcher to include caches created before pytest loads its configuration:
+
+```bash
+python dev.py pip install -e ".[dev]" build twine
+python dev.py build
+python dev.py --script packaging/windows/build.py
+```
+
+Pytest, Ruff, and mypy also default to `.tmp/` when invoked directly. Temporary
+build intermediates go there; `dist/` contains completed distribution artifacts.
+The virtual environment, installed package metadata, source data, and analysis
+results are kept outside the disposable folder. Avoid overriding `--basetemp`
+or cache paths with locations outside `.tmp/`.
 
 ## Contributing
 Contributions are always welcome! Please open an issue or submit a pull request on GitHub.

@@ -1,7 +1,7 @@
 """Bounded, allocation-aware computation stages; no plotting or I/O dependencies.
 
-Automatic policies are deliberately conservative until representative benchmarks
-justify changing them. Explicit --threads exercises the available parallel paths.
+Automatic policies balance CPU availability, task size and working memory.
+Explicit thread limits remain available for callers that need them.
 """
 
 from __future__ import annotations
@@ -18,8 +18,7 @@ import logging
 import multiprocessing
 import os
 from time import perf_counter
-from threading import Lock
-from typing import Any, TypeVar
+from typing import TypeVar
 
 from .cancellation import check_cancelled
 from .runtime_resources import MIB, detect_cpu_count, resolve_resource_policy, resolve_worker_count
@@ -28,37 +27,33 @@ LOGGER = logging.getLogger(__name__)
 T = TypeVar("T")
 R = TypeVar("R")
 
-# (automatic worker ceiling, minimum logical tasks). Updated only from verified
-# benchmark reports, per stage rather than globally or by machine CPU count.
+# (automatic worker ceiling, logical tasks per worker). Frame stages already
+# batch multiple frames per task; leave enough work to amortize pool overhead.
 AUTO_POLICIES = {
-    "surface.frames": (1, 8),
-    "density.selection": (1, 8),
-    "density.frames": (1, 8),
-    "orientation.frames": (1, 8),
-    "orientation.bins": (1, 8),
-    "coordination.distances": (1, 4),
-    "coordination.entities": (1, 8),
+    "surface.frames": (4, 4),
+    "density.selection": (4, 8),
+    "density.frames": (4, 8),
+    "orientation.frames": (4, 8),
+    "orientation.bins": (4, 8),
+    "coordination.distances": (8, 4),
+    "coordination.entities": (4, 8),
     "rdf.distances": (4, 2),
-    "rdf.entities": (1, 8),
-    "potential.files": (1, 2),
-    "position.nearest": (1, 4096),
-    "temperature.velocities": (1, 4),
+    "rdf.entities": (4, 8),
+    "potential.files": (4, 1),
+    "position.nearest": (8, 4096),
+    "temperature.velocities": (4, 4),
 }
 
 
 @dataclass
 class Execution:
-    threads: int | None = 1
+    threads: int | None = None
     memory_budget_mib: float | None = None
-    stages: list[dict[str, Any]] = field(default_factory=list)
-    timings: dict[str, float] = field(default_factory=dict)
     nearest_decisions: dict[int, int] = field(default_factory=dict)
-    timing_lock: Any = field(default_factory=Lock, repr=False)
 
 
 _EXECUTION: ContextVar[Execution | None] = ContextVar("linak_execution", default=None)
 _IN_WORKER: ContextVar[bool] = ContextVar("linak_in_worker", default=False)
-_TIMING_ACTIVE: ContextVar[frozenset[str]] = ContextVar("linak_timing_active", default=frozenset())
 
 
 def current_execution() -> Execution | None:
@@ -67,30 +62,6 @@ def current_execution() -> Execution | None:
 
 def in_worker() -> bool:
     return _IN_WORKER.get()
-
-
-def timed_stage(name):
-    def decorate(function):
-        @wraps(function)
-        def wrapped(*args, **kwargs):
-            if name in _TIMING_ACTIVE.get():
-                return function(*args, **kwargs)
-            started = perf_counter()
-            token = _TIMING_ACTIVE.set(_TIMING_ACTIVE.get() | {name})
-            try:
-                return function(*args, **kwargs)
-            finally:
-                execution = current_execution()
-                if execution is not None:
-                    with execution.timing_lock:
-                        execution.timings[name] = (
-                            execution.timings.get(name, 0.0) + perf_counter() - started
-                        )
-                _TIMING_ACTIVE.reset(token)
-
-        return wrapped
-
-    return decorate
 
 
 @contextmanager
@@ -119,18 +90,18 @@ def computation(threads: int | None = None, memory_budget_mib: float | None = No
 
 
 def analysis_execution(function):
-    """Keep direct Python calls serial by default; inherit the CLI execution scope."""
+    """Select resources automatically for Python calls and inherit the CLI scope."""
 
     @wraps(function)
     def wrapped(*args, **kwargs):
         existing = current_execution()
-        explicit = "threads" in kwargs
-        threads = kwargs.get("threads", existing.threads if existing else 1)
-        memory = kwargs.get("memory_budget_mib")
+        explicit = "threads" in kwargs or "memory_budget_mib" in kwargs
+        threads = kwargs.get("threads", existing.threads if existing else None)
+        memory = kwargs.get("memory_budget_mib", existing.memory_budget_mib if existing else None)
         if existing is not None and not explicit:
-            return timed_stage("calculation")(function)(*args, **kwargs)
+            return function(*args, **kwargs)
         with computation(threads, memory):
-            return timed_stage("calculation")(function)(*args, **kwargs)
+            return function(*args, **kwargs)
 
     return wrapped
 
@@ -146,7 +117,7 @@ def stage_workers(
     serial_reason: str | None = None,
 ) -> int:
     execution = current_execution()
-    requested = execution.threads if execution else 1
+    requested = execution.threads if execution else None
     if use_requested:
         requested = requested_threads
     ceiling, minimum = AUTO_POLICIES[stage]
@@ -169,46 +140,15 @@ def stage_workers(
         context=stage,
     )
     if requested is None:
-        workers = min(workers, ceiling)
-        if tasks < minimum:
-            workers = 1
+        workers = min(workers, ceiling, max(1, tasks // minimum))
     if serial_reason is not None:
         workers = 1
-    allocated = detect_cpu_count()
-    reason = serial_reason
-    if reason is None:
-        if requested == 1:
-            reason = "serial CPU budget"
-        elif requested is None and tasks < minimum:
-            reason = "below automatic parallel threshold"
-        elif requested is None and workers == ceiling:
-            reason = "automatic worker policy; see benchmark table"
-        elif workers < min(tasks, allocated, requested or allocated):
-            reason = "memory budget"
-        elif tasks < (requested or allocated):
-            reason = "available tasks"
-        elif requested is not None and requested > allocated:
-            reason = "CPU allocation"
-        else:
-            reason = "requested limit" if requested is not None else "CPU allocation"
-    details = dict(
-        stage=stage,
-        workers=workers,
-        allocated_cpus=allocated,
-        tasks=tasks,
-        requested=requested,
-        memory_budget_mib=policy.memory_budget_mib,
-        reason=reason,
-        estimated_bytes_per_worker=per_worker,
-    )
-    if execution:
-        execution.stages.append(details)
-    LOGGER.info(
-        "%s: %d worker(s), %d CPU(s) available%s.",
+    LOGGER.debug(
+        "%s: %d worker(s), %d CPU(s) available; %s.",
         stage,
         workers,
-        details["allocated_cpus"],
-        "; " + reason,
+        detect_cpu_count(),
+        serial_reason or ("automatic" if requested is None else "explicit limit"),
     )
     return workers
 
@@ -248,13 +188,6 @@ def _thread_call(context, function, argument):
     return context.run(run)
 
 
-def _record_stage_time(stage: str | None, started: float) -> None:
-    execution = current_execution()
-    if stage is not None and execution is not None:
-        with execution.timing_lock:
-            execution.timings[stage] = execution.timings.get(stage, 0.0) + perf_counter() - started
-
-
 def bounded_map(
     function: Callable[[T], R],
     values: Iterable[T],
@@ -272,12 +205,9 @@ def bounded_map(
     """
     started = perf_counter()
     if workers <= 1:
-        try:
-            for value in values:
-                check_cancelled()
-                yield function(value)
-        finally:
-            _record_stage_time(stage, started)
+        for value in values:
+            check_cancelled()
+            yield function(value)
         return
     executor_type = ProcessPoolExecutor if processes else ThreadPoolExecutor
     options = dict(
@@ -329,9 +259,9 @@ def bounded_map(
             pool.shutdown(wait=True, cancel_futures=True)
         finally:
             limits.__exit__(None, None, None)
-            _record_stage_time(stage, started)
         LOGGER.debug(
-            "Parallel map: %.3f s, %d workers, %s.",
+            "%s: %.3f s, %d workers, %s.",
+            stage or "Parallel map",
             perf_counter() - started,
             workers,
             "processes" if processes else "threads",

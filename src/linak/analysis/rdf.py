@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from functools import partial
 from copy import copy
-from ..parallel import bounded_map, current_execution, stage_workers, timed_stage, _initialize_worker
+from ..parallel import bounded_map, current_execution, stage_workers, _initialize_worker
 from collections.abc import Mapping, Sequence, Iterator
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
@@ -316,6 +316,7 @@ def _update_rdf_statistics_moments(
     block_index = int(block_index_by_frame[frame_index])
     if block_index < 0:
         return
+    assert moments.block_observed is not None and moments.block_expected is not None
     moments.block_observed[block_index, finite] += counts_array[finite]
     moments.block_expected[block_index, finite] += expected_array[finite]
     moments.block_sum[block_index, finite] += g_values[finite]
@@ -341,6 +342,8 @@ def _merge_rdf_statistics_moments(
         destination.block_n += source.block_n
     if destination.block_frames is not None and source.block_frames is not None:
         destination.block_frames += source.block_frames
+        assert destination.block_observed is not None and source.block_observed is not None
+        assert destination.block_expected is not None and source.block_expected is not None
         destination.block_observed += source.block_observed
         destination.block_expected += source.block_expected
     return destination
@@ -370,6 +373,8 @@ def _finalize_rdf_statistics_moments(
         resampling=(
             None
             if moments.block_frames is None
+            or moments.block_observed is None
+            or moments.block_expected is None
             else BlockData(
                 moments.block_observed[..., None],
                 moments.block_expected[..., None],
@@ -783,7 +788,8 @@ def _resolve_rdf_worker_count(
     """Resolve requested RDF worker count."""
     threads = _requested_rdf_threads(threads)
     return stage_workers(
-        'rdf.distances', max(1, n_frames),
+        "rdf.distances",
+        max(1, n_frames),
         bytes_per_task=max(MIB, estimated_bytes_per_worker // 4),
         memory_budget_mib=memory_budget_mib,
         requested_threads=threads,
@@ -968,9 +974,12 @@ def _resolve_rdf_backend(
     )
 
 
-def _iter_rdf_frame_chunks(frames: Sequence[Atoms], chunk_size: int) -> Iterator[list[tuple[int, Atoms]]]:
+def _iter_rdf_frame_chunks(
+    frames: Sequence[Atoms], chunk_size: int
+) -> Iterator[list[tuple[int, Atoms]]]:
     from ..parallel import batches
     from .topology import FRAME_KEY
+
     for chunk in batches(enumerate(frames), chunk_size):
         payload = []
         for index, frame in chunk:
@@ -1003,12 +1012,12 @@ def _iter_rdf_orthorhombic_chunks(
             axis=0,
         )
         yield _RDFOrthorhombicChunk(
-                positions_a=positions_a,
-                positions_b=positions_b,
-                cell_lengths=np.asarray(cell_lengths[start:stop], dtype=float),
-                volumes=np.asarray(volumes[start:stop], dtype=float),
-                frame_count=stop - start,
-                frame_start=start,
+            positions_a=positions_a,
+            positions_b=positions_b,
+            cell_lengths=np.asarray(cell_lengths[start:stop], dtype=float),
+            volumes=np.asarray(volumes[start:stop], dtype=float),
+            frame_count=stop - start,
+            frame_start=start,
         )
 
 
@@ -1034,11 +1043,11 @@ def _iter_rdf_orthorhombic_multi_chunks(
             for species, cache in selection_caches_by_species.items()
         }
         yield _RDFOrthorhombicMultiChunk(
-                positions_by_species=positions_by_species,
-                cell_lengths=np.asarray(cell_lengths[start:stop], dtype=float),
-                volumes=np.asarray(volumes[start:stop], dtype=float),
-                frame_count=stop - start,
-                frame_start=start,
+            positions_by_species=positions_by_species,
+            cell_lengths=np.asarray(cell_lengths[start:stop], dtype=float),
+            volumes=np.asarray(volumes[start:stop], dtype=float),
+            frame_count=stop - start,
+            frame_start=start,
         )
 
 
@@ -1308,7 +1317,13 @@ def _resolve_rdf_pair_selection_caches(
 
 
 def _accumulate_entity_pairs(
-    frames, pairs, bin_edges, *, collect_statistics, oh_cutoff, oh_topology_backend,
+    frames,
+    pairs,
+    bin_edges,
+    *,
+    collect_statistics,
+    oh_cutoff,
+    oh_topology_backend,
     worker_count=1,
 ):
     """Accumulate dynamic entity counts with exactly the atom RDF convention."""
@@ -1331,8 +1346,10 @@ def _accumulate_entity_pairs(
         desc="Computing molecular RDF pairs", total=len(frames), unit="frame"
     ) as progress:
         from ..parallel import batches
+
         if worker_count > 1:
             resolver.select(frames[0], labels, 0)
+
         def calculate(chunk):
             resolver = EntityResolver(oh_cutoff=oh_cutoff, oh_topology_backend=oh_topology_backend)
             result = []
@@ -1347,12 +1364,20 @@ def _accumulate_entity_pairs(
                     ideal = (np.count_nonzero(eligible) / volume) * shells
                     result.append((index, pair, observed, ideal))
             return result
-        for results in bounded_map(calculate, batches(enumerate(frames), 16), workers=worker_count, stage='rdf.entities'):
+
+        for results in bounded_map(
+            calculate, batches(enumerate(frames), 16), workers=worker_count, stage="rdf.entities"
+        ):
             for index, pair, observed, ideal in results:
                 counts[pair] += observed
                 expected[pair] += ideal
-                _update_rdf_statistics_moments(moments[pair], counts=observed, expected=ideal,
-                    frame_index=index, block_index_by_frame=blocks)
+                _update_rdf_statistics_moments(
+                    moments[pair],
+                    counts=observed,
+                    expected=ideal,
+                    frame_index=index,
+                    block_index_by_frame=blocks,
+                )
             progress.update(len(results) // len(pairs))
     for pair in pairs:
         if not np.any(expected[pair] > 0):
@@ -1426,10 +1451,14 @@ def _accumulate_rdf_pair_collection(
         ]
         atomic_pairs = [pair for pair in unique_pairs if pair not in molecular_pairs]
         threads = _requested_rdf_threads(threads)
-        worker_count = stage_workers('rdf.entities', (len(frames) + 15) // 16,
+        worker_count = stage_workers(
+            "rdf.entities",
+            (len(frames) + 15) // 16,
             bytes_per_task=_estimate_rdf_worker_bytes(frames) // 4,
             memory_budget_mib=memory_budget_mib,
-            requested_threads=threads, use_requested=threads is not None or current_execution() is None)
+            requested_threads=threads,
+            use_requested=threads is not None or current_execution() is None,
+        )
         result = list(
             _accumulate_entity_pairs(
                 frames,
@@ -1532,8 +1561,12 @@ def _accumulate_rdf_pair_collection(
         with progress_context as progress:
             if use_parallel:
                 for chunk_results in bounded_map(
-                    partial(_compute_rdf_pairwise_orthorhombic_chunk_contributions, jobs=tuple(jobs)),
-                    chunks, workers=worker_count, stage='rdf.distances',
+                    partial(
+                        _compute_rdf_pairwise_orthorhombic_chunk_contributions, jobs=tuple(jobs)
+                    ),
+                    chunks,
+                    workers=worker_count,
+                    stage="rdf.distances",
                 ):
                     processed_frames = 0
                     for (
@@ -2031,10 +2064,16 @@ def _rdf_process_chunk(chunk):
     result = []
     for index, frame in chunk:
         counts, expected = _compute_rdf_frame_contribution(
-            index, frame, label_a=config.label_a, label_b=config.label_b,
-            same_selection=config.same_selection, r_max=config.r_max,
-            bin_edges=config.bin_edges, shell_volumes=config.shell_volumes,
-            max_sphere_volume=config.max_sphere_volume, selection_cache=config.selection_cache,
+            index,
+            frame,
+            label_a=config.label_a,
+            label_b=config.label_b,
+            same_selection=config.same_selection,
+            r_max=config.r_max,
+            bin_edges=config.bin_edges,
+            shell_volumes=config.shell_volumes,
+            max_sphere_volume=config.max_sphere_volume,
+            selection_cache=config.selection_cache,
             strategy_override=config.strategy_override,
         )
         result.append((index, counts, expected))
@@ -2094,14 +2133,24 @@ def _compute_rdf_generic_backend(
 
     chunks = _iter_rdf_frame_chunks(frames, chunk_size)
     for results in bounded_map(
-        _rdf_process_chunk, chunks, workers=worker_count, processes=True,
-        initializer=_initialize_rdf_process, initargs=(config,), stage='rdf.distances',
+        _rdf_process_chunk,
+        chunks,
+        workers=worker_count,
+        processes=True,
+        initializer=_initialize_rdf_process,
+        initargs=(config,),
+        stage="rdf.distances",
     ):
         for index, counts, expected in results:
             counts_accum += counts
             expected_accum += expected
-            _update_rdf_statistics_moments(moments, counts=counts, expected=expected,
-                frame_index=index, block_index_by_frame=config.block_index_by_frame)
+            _update_rdf_statistics_moments(
+                moments,
+                counts=counts,
+                expected=expected,
+                frame_index=index,
+                block_index_by_frame=config.block_index_by_frame,
+            )
         progress.update(len(results))
     return counts_accum, expected_accum, moments
 
@@ -2157,7 +2206,10 @@ def _compute_rdf_orthorhombic_backend(
         return counts_accum, expected_accum, moments
 
     for counts, expected, processed_frames, chunk_moments in bounded_map(
-        partial(worker, config=config), chunks, workers=worker_count, stage='rdf.distances',
+        partial(worker, config=config),
+        chunks,
+        workers=worker_count,
+        stage="rdf.distances",
     ):
         counts_accum += counts
         expected_accum += expected
@@ -2218,7 +2270,6 @@ def _compute_rdf_statistics_profile(
     )
 
 
-@timed_stage("calculation")
 def compute_rdf(
     frames: Sequence[Atoms],
     species_a: str | None = "all",
@@ -2487,7 +2538,6 @@ def compute_rdf(
     )
 
 
-@timed_stage("calculation")
 def compute_rdf_profiles(
     frames: Sequence[Atoms],
     *,
@@ -2935,7 +2985,6 @@ def _save_rdf_profile_collection(
     return written_path
 
 
-@timed_stage("writing")
 def save_rdf_profile(
     profile: RDFProfile,
     output: str | Path,
@@ -2960,7 +3009,6 @@ def save_rdf_profile(
     return output_path
 
 
-@timed_stage("writing")
 def save_rdf_profiles(
     profiles: list[RDFProfile],
     output: str | Path,

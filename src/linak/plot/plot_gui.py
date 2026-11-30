@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
-from .setting_keys import copy_settings
+from .studio_state import RequestedPlotState, SettingsEdit
+
+from .setting_keys import copy_settings, setting_values
+from .density_masks import validate_density_mask_options
+
 from .gui_session import PlotGuiSession, PlotProgress, progress_scope
 
 from .settings_validation import validate_current_plot_settings, validate_source_descriptor
 from .rendering import preview_canvas_geometry
+from .render_coordinator import RenderCoordinator, defer_during_render
 
 import json
 import logging
@@ -22,16 +27,14 @@ import threading
 from time import perf_counter
 from functools import wraps
 from collections.abc import Sequence
-from typing import Any, Callable
+from typing import Any, Callable, TYPE_CHECKING
 from uuid import uuid4
+
+if TYPE_CHECKING:
+    from .density_mask_widgets import DensityMaskEditor
 
 import numpy as np
 
-from ..analysis.common import (
-    is_molecule_species_label,
-    molecule_display_label,
-    species_mapping_label,
-)
 from ..cancellation import ComputationCancelled, cancellation_scope
 from ..gui.styles import apply_light_palette, light_colors
 
@@ -127,7 +130,8 @@ _BORDER_MODES = ("on", "off", "custom")
 _SYNC_MODES = ("Auto", "Manual")
 _TEXT_SYNC_MODES = ("Auto", "Manual", "Off")
 _MARKER_TYPES = (
-    "",
+    "auto",
+    "none",
     ".",
     ",",
     "o",
@@ -1847,7 +1851,7 @@ def _batch_population(method):
     return populate
 
 
-def launch_plot_settings_panel(
+def create_plot_settings_panel(
     *,
     title: str,
     initial_settings: dict[str, Any],
@@ -1871,8 +1875,15 @@ def launch_plot_settings_panel(
     allow_named_profiles: bool = True,
     session_loader: Callable[[], PlotGuiSession] | None = None,
     startup_sources: Sequence[str] = (),
-) -> int:
-    """Open a PySide6 panel that previews and persists plot settings."""
+    on_choose_export_path: Callable[[str, dict[str, Any]], str] | None = None,
+    on_export_success: Callable[[str], None] | None = None,
+    on_application_defaults: Callable[[], dict[str, Any]] | None = None,
+    parent: Any = None,
+    embedded: bool = False,
+    render_coordinator: Any = None,
+) -> Any:
+    """Construct an independent plot editor without showing it or running Qt."""
+    render_coordinator = render_coordinator or RenderCoordinator()
     initial_settings = copy_settings(initial_settings, gui=True)
     if default_profile_settings is not None:
         default_profile_settings = copy_settings(default_profile_settings, gui=True)
@@ -2188,8 +2199,14 @@ def launch_plot_settings_panel(
                 painter.setBrush(
                     QBrush(QColor(colors["accent"] if bool(state.get("checked", True)) else row_bg))
                 )
-                painter.drawRoundedRect(checkbox_rect, 3, 3)
-                if bool(state.get("checked", True)):
+                if state.get("exclusive"):
+                    painter.drawEllipse(checkbox_rect)
+                    if state.get("checked"):
+                        painter.setBrush(QBrush(QColor("#ffffff")))
+                        painter.drawEllipse(checkbox_rect.adjusted(5, 5, -5, -5))
+                else:
+                    painter.drawRoundedRect(checkbox_rect, 3, 3)
+                if bool(state.get("checked", True)) and not state.get("exclusive"):
                     painter.setPen(QPen(QColor("#ffffff"), 2))
                     painter.drawLine(
                         checkbox_rect.left() + 4,
@@ -2219,6 +2236,7 @@ def launch_plot_settings_panel(
                 badge_text = {
                     "copy": "Copy",
                     "original": "Original",
+                    "mask": "Mask",
                     "fit": "Fit",
                     "cumulative": "Cumulative",
                 }.get(layer_role.strip().lower(), layer_role.strip().title() or "Layer")
@@ -2946,8 +2964,19 @@ def launch_plot_settings_panel(
         progress = Signal(int, object)
 
     class _PlotSettingsWindow(QMainWindow):
+        state_changed = Signal()
+        close_requested = Signal()
+        session_ready = Signal()
+        document_ready = Signal(object)
+
         def __init__(self) -> None:
-            super().__init__()
+            super().__init__(parent)
+            self._session_ready = False
+            if embedded:
+                self.setWindowFlags(Qt.WindowType.Widget)
+            # Set the restore size before showing the window. Resizing again
+            # when loading finishes would undo maximization or a user's resize.
+            self.resize(980, 760)
             self._session_ready = False
             self._closing = False
             self._startup_failed = False
@@ -2969,15 +2998,17 @@ def launch_plot_settings_panel(
         def _initialize_workspace(self) -> None:
             apply_light_palette(self)
             self.setWindowTitle(title)
-            self.resize(980, 760)
             self.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips, True)
             self._population_widget_type = QWidget
             self._analysis_name = (analysis_name or "").strip().lower() or None
             self._allow_named_profiles = bool(allow_named_profiles)
             self._on_resolve_series_defaults = on_resolve_series_defaults
+            self._profile_dirty = False
             self._saved_signature: str | None = None
-            self._undo_stack: list[dict[str, Any]] = []
-            self._redo_stack: list[dict[str, Any]] = []
+            self._undo_stack: list[SettingsEdit] = []
+            self._requested_state = RequestedPlotState()
+            self._fast_layer_collect = False
+            self._redo_stack: list[SettingsEdit] = []
             self._undo_syncing = False
             self._undo_current_settings: dict[str, Any] | None = None
             self._undo_current_signature: str | None = None
@@ -3102,7 +3133,6 @@ def launch_plot_settings_panel(
             self._position_mapping_filter_min_row: tuple[QFormLayout, QWidget] | None = None
             self._position_mapping_filter_max_row: tuple[QFormLayout, QWidget] | None = None
             self._position_mapping_split_by_row: tuple[QFormLayout, QWidget] | None = None
-            self._position_species_checkboxes: dict[str, QCheckBox] = {}
             self._density_mapping_1d_rows: list[tuple[QFormLayout, QWidget]] = []
             self._density_mapping_2d_rows: list[tuple[QFormLayout, QWidget]] = []
             self._density_filter_rows: dict[str, tuple[QFormLayout, QWidget]] = {}
@@ -3110,9 +3140,7 @@ def launch_plot_settings_panel(
             self._orientation_filter_rows: dict[str, tuple[QFormLayout, QWidget]] = {}
             self._orientation_line_quantity_row: tuple[QFormLayout, QWidget] | None = None
             self._orientation_line_x_axis_row: tuple[QFormLayout, QWidget] | None = None
-            self._density_species_checkbox_syncing = False
             self._density_previous_view_type_id: str | None = None
-            self._density_1d_enabled_species_snapshot: set[str] | None = None
             self._coordination_line_x_quantity_row: tuple[QFormLayout, QWidget] | None = None
             self._coordination_time_axis_row: tuple[QFormLayout, QWidget] | None = None
             self._axes_ticks_group: QGroupBox | None = None
@@ -3134,6 +3162,8 @@ def launch_plot_settings_panel(
             self._series_error_enabled_data: list[bool] = []
             self._series_error_stats_data: list[str] = []
             self._series_error_options_by_id: dict[str, dict] = {}
+            self._density_heatmap_options_by_id: dict[str, dict] = {}
+            self._density_mask_editor: DensityMaskEditor | None = None
             self._series_error_styles_data: list[str] = []
             self._series_error_colors_data: list[str] = []
             self._series_error_label_overrides_data: list[str] = []
@@ -3320,6 +3350,7 @@ def launch_plot_settings_panel(
             self._preview_temp_paths: set[Path] = set()
             if self._preview_image_path is not None:
                 self._preview_temp_paths.add(self._preview_image_path)
+            self._completed_preview_payloads: dict[int, dict[str, Any]] = {}
             self._preview_generation = 0
             self._active_preview_generation: int | None = None
             self._active_preview_signature: str | None = None
@@ -3340,6 +3371,9 @@ def launch_plot_settings_panel(
             self._preview_worker_bridge.failed.connect(self._handle_preview_worker_failed)
             self._preview_worker_bridge.progress.connect(self._handle_preview_progress)
             self._closing = False
+            self._state_timer = QTimer(self)
+            self._state_timer.setSingleShot(True)
+            self._state_timer.timeout.connect(self._notify_settings_state)
             self._preview_timer = QTimer(self)
             self._preview_timer.setSingleShot(True)
             self._preview_timer.timeout.connect(self._handle_debounced_preview)
@@ -3374,6 +3408,7 @@ def launch_plot_settings_panel(
             except Exception:
                 self._saved_signature = None
             self._reset_undo_history()
+            self._update_header_state()
             self._preview_worker_thread.start()
             # Start the first render after the maximized window has entered the
             # event loop.  Rendering during construction contends with Qt's
@@ -3382,7 +3417,6 @@ def launch_plot_settings_panel(
         def _build_startup_ui(self) -> None:
             apply_light_palette(self)
             self.setWindowTitle("LiNaK Studio")
-            self.resize(980, 760)
             root = QWidget(self)
             self.setCentralWidget(root)
             layout = QVBoxLayout(root)
@@ -3453,7 +3487,11 @@ def launch_plot_settings_panel(
             def prepare():
                 session = None
                 try:
-                    with cancellation_scope(cancel.is_set), progress_scope(progress):
+                    with (
+                        session_messages.scope(),
+                        cancellation_scope(cancel.is_set),
+                        progress_scope(progress),
+                    ):
                         session = session_loader()
                         self._startup_pending_session = session
                         if cancel.is_set():
@@ -3494,6 +3532,7 @@ def launch_plot_settings_panel(
                 "".join(traceback.format_exception(type(error), error, error.__traceback__))
             )
             session_messages.publish(str(error), level=logging.ERROR, source="Studio startup")
+            self.state_changed.emit()
 
         def _install_prepared_session(self, generation, session) -> None:
             nonlocal \
@@ -3520,6 +3559,12 @@ def launch_plot_settings_panel(
             if generation != self._startup_generation or self._closing:
                 session.discard()
                 return
+            if not isinstance(session, PlotGuiSession):
+                # The shell owns non-plot documents. Reuse only this loading
+                # screen; trajectory data never enters plot-profile controls.
+                self._startup_pending_session = None
+                self.document_ready.emit(session)
+                return
             values = session.parameters()
             title = values.get("title", title)
             initial_settings = values.get("initial_settings", initial_settings)
@@ -3538,7 +3583,9 @@ def launch_plot_settings_panel(
             )
             initial_profile_name = values.get("initial_profile_name", initial_profile_name)
             available_profile_names = values.get("available_profile_names", available_profile_names)
-            default_profile_settings = values.get("default_profile_settings", default_profile_settings)
+            default_profile_settings = values.get(
+                "default_profile_settings", default_profile_settings
+            )
             on_load_profile = values.get("on_load_profile", on_load_profile)
             on_rename_profile = values.get("on_rename_profile", on_rename_profile)
             on_duplicate_profile = values.get("on_duplicate_profile", on_duplicate_profile)
@@ -3560,7 +3607,7 @@ def launch_plot_settings_panel(
                 self.setCentralWidget(startup_root)
                 if hasattr(self, "_session_diagnostics"):
                     self._session_diagnostics.shutdown()
-                for name in ("_preview_timer", "_preview_layout_timer"):
+                for name in ("_state_timer", "_preview_timer", "_preview_layout_timer"):
                     if hasattr(self, name):
                         getattr(self, name).stop()
                 session.discard()
@@ -3572,23 +3619,27 @@ def launch_plot_settings_panel(
             self._startup_pending_session = None
             self._session_ready = True
             self._startup_failed = False
+            self.session_ready.emit()
             logging.getLogger("linak").debug(
                 "Studio workspace construction seconds=%.6f", perf_counter() - started
             )
             self._status_label.setText("Loading plot data...")
             QTimer.singleShot(0, self._refresh_preview_after_layout)
 
-        def paintEvent(self, event) -> None:
-            super().paintEvent(event)
-            if not self._startup_started and not self._session_ready:
+        def ensure_started(self) -> None:
+            if not self._startup_started and not self._session_ready and not self._closing:
                 self._startup_started = True
                 logging.getLogger("linak").debug(
                     "Studio first paint seconds=%.6f", perf_counter() - self._startup_time
                 )
                 QTimer.singleShot(0, self._start_preparation)
 
+        def paintEvent(self, event) -> None:
+            super().paintEvent(event)
+            self.ensure_started()
+
         def _signature(self, settings: dict[str, Any]) -> str:
-            return json.dumps(settings, sort_keys=True, separators=(",", ":"), default=str)
+            return self._requested_state.signature(settings)
 
         def _configure_horizontal_growth(self, widget: QWidget) -> QWidget:
             widget.setMinimumWidth(0)
@@ -3608,6 +3659,9 @@ def launch_plot_settings_panel(
             widget = _ScrollSafeComboBox()
             widget.addItems(list(values))
             widget.setEditable(editable)
+            widget.setPlaceholderText("auto")
+            if editable:
+                widget.lineEdit().setPlaceholderText("auto")
             widget.setMinimumContentsLength(max(8, minimum_contents_length))
             widget.setSizeAdjustPolicy(
                 QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
@@ -3617,8 +3671,7 @@ def launch_plot_settings_panel(
 
         def _line(self, placeholder: str = "") -> QLineEdit:
             widget = QLineEdit()
-            if placeholder:
-                widget.setPlaceholderText(placeholder)
+            widget.setPlaceholderText(placeholder or "auto")
             self._configure_horizontal_growth(widget)
             return widget
 
@@ -3968,6 +4021,14 @@ def launch_plot_settings_panel(
             self._update_series_fit_summary(self._series_active_index)
             self._update_integration_summary()
             self._update_heatmap_value_summary()
+            self._refresh_resolved_setting_placeholders()
+            if self._density_mask_editor is not None and 0 <= self._series_active_index < len(
+                self._series_descriptors_data
+            ):
+                series_id = str(self._series_descriptor(self._series_active_index)["series_id"])
+                self._density_mask_editor.set_resolved(
+                    settings.get("heatmap_layers", {}).get(series_id, {})
+                )
 
         def _sync_preview_tick_fields(self, event: Any = None) -> None:
             if self._preview_figure is None or self._preview_canvas is None:
@@ -3994,6 +4055,76 @@ def launch_plot_settings_panel(
                     self._last_preview_state[key] = visible
             finally:
                 self._suspend_preview_events = previous_suspend
+            self._refresh_resolved_setting_placeholders()
+
+        def _refresh_resolved_setting_placeholders(self) -> None:
+            """Display effective auto values without serializing them as manual overrides."""
+            figure = self._preview_figure
+            if figure is None or not figure.axes:
+                return
+            ax = figure.axes[0]
+            tick_x = ax.get_xticklabels()
+            tick_y = ax.get_yticklabels()
+            legend = ax.get_legend()
+            legend_texts = legend.get_texts() if legend is not None else []
+            values = {
+                "fig_width": figure.get_size_inches()[0],
+                "fig_height": figure.get_size_inches()[1],
+                "title_font": ax.title.get_fontsize(),
+                "x_label_font": ax.xaxis.label.get_fontsize(),
+                "y_label_font": ax.yaxis.label.get_fontsize(),
+                "x_label_pad": ax.xaxis.labelpad,
+                "y_label_pad": ax.yaxis.labelpad,
+                "x_margin": ax.get_xmargin(),
+                "y_margin": ax.get_ymargin(),
+                "font_color": ax.xaxis.label.get_color(),
+                "font_family": ax.xaxis.label.get_fontfamily()[0],
+                "title_pad": ax.title.get_position()[1],
+            }
+            # Title padding is stored in points, unlike the title's axes position.
+            values["title_pad"] = self._last_preview_state.get("title_pad")
+            if tick_x:
+                values["x_tick_font"] = tick_x[0].get_fontsize()
+            if tick_y:
+                values["y_tick_font"] = tick_y[0].get_fontsize()
+            if legend_texts:
+                values["legend_font"] = legend_texts[0].get_fontsize()
+            grid_lines = [
+                line for line in (*ax.get_xgridlines(), *ax.get_ygridlines()) if line.get_visible()
+            ]
+            if grid_lines:
+                grid = grid_lines[0]
+                values.update(
+                    grid_color=grid.get_color(),
+                    grid_alpha=grid.get_alpha(),
+                    grid_linewidth=grid.get_linewidth(),
+                )
+            mesh = self._last_preview_state.get("heatmap_artist")
+            if mesh is not None:
+                values["heatmap_vmin"], values["heatmap_vmax"] = mesh.get_clim()
+            for name, value in values.items():
+                widget = getattr(self, name, None)
+                if isinstance(widget, QLineEdit) and value is not None:
+                    text = (
+                        _format_float_value(float(value))
+                        if isinstance(value, (int, float, np.number))
+                        else str(value)
+                    )
+                    widget.setPlaceholderText(f"auto ({text})")
+            if 0 <= self._series_active_index < len(self._series_descriptors_data):
+                series_id = str(self._series_descriptor(self._series_active_index)["series_id"])
+                state = self._last_preview_state.get("heatmap_layers", {}).get(series_id)
+                if state is not None and self._density_mask_editor is not None:
+                    state["vmin"], state["vmax"] = state["artist"].get_clim()
+                    self._density_mask_editor.set_resolved(state)
+                    self.series_alpha.setPlaceholderText(f"auto ({state['alpha']:g})")
+                artist = self._last_preview_state.get("series_artists", {}).get(series_id)
+                if artist is not None:
+                    alpha = artist.get_alpha()
+                    self.series_alpha.setPlaceholderText(
+                        f"auto ({1.0 if alpha is None else alpha:g})"
+                    )
+                    self.series_line_width.setPlaceholderText(f"auto ({artist.get_linewidth():g})")
 
         def _set_axis_limit_fields_from_canvas(self, ax: Any) -> None:
             if self._canvas_axis_limit_syncing:
@@ -4669,7 +4800,13 @@ def launch_plot_settings_panel(
                 settings = self._collect_settings()
                 style = self._preview_plot_style(settings)
                 updates = []
-                for index, descriptor in enumerate(self._series_descriptors_data):
+                indices = (
+                    [self._series_active_index]
+                    if self._fast_layer_collect
+                    else range(len(self._series_descriptors_data))
+                )
+                for index in indices:
+                    descriptor = self._series_descriptors_data[index]
                     series_id = str(descriptor.get("series_id") or f"series:{index}")
                     artist = artists.get(series_id)
                     enabled = (
@@ -4702,7 +4839,11 @@ def launch_plot_settings_panel(
                     sample = Line2D([], [], **kwargs)
                     resolved = {key: getattr(sample, f"get_{key}")() for key in properties}
                     resolved.update(
-                        label=kwargs["label"], visible=bool(enabled), zorder=float(index + 2)
+                        label=kwargs["label"],
+                        visible=bool(enabled),
+                        zorder=artist.get_zorder()
+                        if self._fast_layer_collect
+                        else float(index + 2),
                     )
                     updates.append((artist, resolved))
                 for artist, resolved in updates:
@@ -4714,7 +4855,7 @@ def launch_plot_settings_panel(
             self._last_preview_state.update(
                 line_width=style.line_width, line_kwargs=settings.get("line_kwargs")
             )
-            self._preview_canvas.draw_idle()
+            self._preview_canvas.draw_incremental()
             if self._preview_status is not None:
                 self._preview_status.setText("Preview series styling updated.")
             self._refresh_shell_state()
@@ -4872,6 +5013,17 @@ def launch_plot_settings_panel(
 
         def _resolved_default_profile_settings(self) -> dict[str, Any]:
             settings = _without_new_profile_series_overrides(self._default_profile_settings)
+            if on_application_defaults is not None:
+                settings.update(copy_settings(on_application_defaults(), gui=True))
+            if self._analysis_name == "density":
+                settings["x_mode"] = "distance"
+                settings["interface_view"] = "folded"
+                settings["view_mapping"] = serialize_plot_view_mapping(
+                    density_plot_options_to_view_mapping(
+                        x_mode="distance", quantity=str(settings.get("quantity") or "mass")
+                    )
+                )
+                settings.pop("density_view_states", None)
             if self._on_resolve_series_defaults is not None:
                 try:
                     resolved = self._on_resolve_series_defaults(settings)
@@ -4925,16 +5077,31 @@ def launch_plot_settings_panel(
                     return
             self._undo_stack = []
             self._redo_stack = []
-            self._undo_current_settings = deepcopy(baseline_settings)
+            self._undo_current_settings = baseline_settings
             self._undo_current_signature = self._signature(baseline_settings)
             self._undo_text_edit_widget_id = None
             self._undo_text_edit_signature = None
             self._undo_text_edit_settings = None
 
         def _history_snapshot(self, settings: dict[str, Any]) -> dict[str, Any]:
-            snapshot = deepcopy(settings)
-            if isinstance(self._last_preview_state, dict) and self._last_preview_state:
-                snapshot["_undo_preview_state"] = deepcopy(self._last_preview_state)
+            snapshot = dict(settings)
+            keys = (
+                "title",
+                "x_label",
+                "y_label",
+                "x_lim",
+                "y_lim",
+                "x_ticks",
+                "y_ticks",
+                "x_label_pad",
+                "y_label_pad",
+            )
+            if self._last_preview_state:
+                snapshot["_undo_preview_state"] = {
+                    key: self._last_preview_state[key]
+                    for key in keys
+                    if key in self._last_preview_state
+                }
             return snapshot
 
         @staticmethod
@@ -4952,7 +5119,10 @@ def launch_plot_settings_panel(
 
         def _sender_is_text_editor(self) -> bool:
             sender = self.sender()
-            return isinstance(sender, (QLineEdit, QPlainTextEdit))
+            return isinstance(sender, (QLineEdit, QPlainTextEdit)) or (
+                sender is self._density_mask_editor
+                and isinstance(QApplication.focusWidget(), QLineEdit)
+            )
 
         def _install_undo_event_filters(self) -> None:
             for widget in self.findChildren(QLineEdit):
@@ -4970,21 +5140,16 @@ def launch_plot_settings_panel(
                 widget.toggled.connect(self._record_history_after_non_text_change)
 
         def _set_undo_current(self, settings: dict[str, Any]) -> None:
-            self._undo_current_settings = deepcopy(settings)
-            self._undo_current_signature = self._history_signature(settings)
+            self._undo_current_settings = settings
+            self._undo_current_signature = "requested"
 
         def _push_history_snapshot(
-            self,
-            stack: list[dict[str, Any]],
-            settings: dict[str, Any],
+            self, stack: list[SettingsEdit], settings: dict[str, Any]
         ) -> None:
-            signature = self._history_signature(settings)
-            if stack:
-                top_signature = self._history_signature(stack[-1])
-                if top_signature == signature:
-                    return
-            stack.append(deepcopy(settings))
-            if len(stack) > 100:
+            current = self._undo_current_settings or {}
+            edit = SettingsEdit.between(settings, current)
+            if edit.changes:
+                stack.append(edit)
                 del stack[:-100]
 
         def _begin_text_undo_edit(self, widget: QWidget | None) -> None:
@@ -5006,7 +5171,7 @@ def launch_plot_settings_panel(
             if error or settings is None:
                 return
             self._undo_text_edit_widget_id = widget_id
-            self._undo_text_edit_settings = deepcopy(settings)
+            self._undo_text_edit_settings = settings
             self._undo_text_edit_signature = self._history_signature(settings)
 
         def _finalize_text_undo_edit(self, widget: QWidget | None = None) -> None:
@@ -5022,12 +5187,11 @@ def launch_plot_settings_panel(
             self._undo_text_edit_signature = None
             if error or settings is None or baseline_settings is None or baseline_signature is None:
                 return
-            current_signature = self._history_signature(settings)
-            if current_signature == baseline_signature:
-                self._set_undo_current(settings)
-                return
-            self._push_history_snapshot(self._undo_stack, baseline_settings)
-            self._redo_stack = []
+            edit = SettingsEdit.between(baseline_settings, settings)
+            if edit.changes:
+                self._undo_stack.append(edit)
+                del self._undo_stack[:-100]
+                self._redo_stack = []
             self._set_undo_current(settings)
 
         def _record_history_after_non_text_change(self, *_unused: object) -> None:
@@ -5039,18 +5203,23 @@ def launch_plot_settings_panel(
                 or self._annotation_syncing
             ):
                 return
+            if (
+                not self._fast_layer_collect
+                and self.sender() is not None
+                and self.sender() is getattr(self, "_last_incremental_sender", None)
+            ):
+                # The layer handler already committed this signal transaction.
+                return
             self._finalize_text_undo_edit()
             settings, error = self._safe_collect_history_settings()
             if error or settings is None:
                 return
-            signature = self._history_signature(settings)
-            if self._undo_current_signature is None or self._undo_current_settings is None:
-                self._set_undo_current(settings)
-                return
-            if signature == self._undo_current_signature:
-                return
-            self._push_history_snapshot(self._undo_stack, self._undo_current_settings)
-            self._redo_stack = []
+            if self._undo_current_settings is not None:
+                edit = SettingsEdit.between(self._undo_current_settings, settings)
+                if edit.changes:
+                    self._undo_stack.append(edit)
+                    del self._undo_stack[:-100]
+                    self._redo_stack = []
             self._set_undo_current(settings)
 
         def _restore_history_state(self, settings: dict[str, Any], *, status_text: str) -> None:
@@ -5080,31 +5249,21 @@ def launch_plot_settings_panel(
             self._finalize_text_undo_edit()
             if not self._undo_stack:
                 self._status_label.setText("Nothing to undo.")
-                self._refresh_shell_state()
                 return
-            current_settings = self._undo_current_settings
-            settings, error = self._safe_collect_history_settings()
-            if not error and settings is not None:
-                current_settings = deepcopy(settings)
-            target_settings = deepcopy(self._undo_stack.pop())
-            if current_settings is not None:
-                self._push_history_snapshot(self._redo_stack, current_settings)
-            self._restore_history_state(target_settings, status_text="Undid last change.")
+            edit = self._undo_stack.pop()
+            self._redo_stack.append(edit)
+            target = edit.apply(self._undo_current_settings or {}, forward=False)
+            self._restore_history_state(target, status_text="Undid last change.")
 
         def _handle_redo(self) -> None:
             self._finalize_text_undo_edit()
             if not self._redo_stack:
                 self._status_label.setText("Nothing to redo.")
-                self._refresh_shell_state()
                 return
-            current_settings = self._undo_current_settings
-            settings, error = self._safe_collect_history_settings()
-            if not error and settings is not None:
-                current_settings = deepcopy(settings)
-            target_settings = deepcopy(self._redo_stack.pop())
-            if current_settings is not None:
-                self._push_history_snapshot(self._undo_stack, current_settings)
-            self._restore_history_state(target_settings, status_text="Redid last change.")
+            edit = self._redo_stack.pop()
+            self._undo_stack.append(edit)
+            target = edit.apply(self._undo_current_settings or {})
+            self._restore_history_state(target, status_text="Redid last change.")
 
         def _save_current_profile(self, *, status_prefix: str | None = None) -> bool:
             try:
@@ -5369,6 +5528,7 @@ def launch_plot_settings_panel(
 
             header = QFrame(root)
             header.setObjectName("appHeader")
+            header.setVisible(not embedded)
             header_layout = QHBoxLayout(header)
             header_layout.setContentsMargins(14, 12, 14, 12)
             header_layout.setSpacing(10)
@@ -6372,8 +6532,14 @@ def launch_plot_settings_panel(
                 if profiles_label is not None:
                     profiles_label.setText(self._current_profile_name)
                 self._refresh_disabled_tooltips()
+                self.state_changed.emit()
             finally:
                 self._shell_settings_snapshot = previous
+
+        def _notify_settings_state(self) -> None:
+            if not self._closing:
+                self._update_header_state()
+                self.state_changed.emit()
 
         def _update_header_state(self) -> None:
             if not hasattr(self, "_save_button") or self._save_button is None:
@@ -6384,15 +6550,18 @@ def launch_plot_settings_panel(
                 self._redo_button.setEnabled(bool(self._redo_stack))
             settings, error = self._safe_collect_settings()
             if error:
+                self._profile_dirty = True
                 self._save_button.setEnabled(False)
                 return
             if settings is None:
+                self._profile_dirty = True
                 self._save_button.setEnabled(False)
                 return
             signature = self._signature(settings)
-            self._save_button.setEnabled(
+            self._profile_dirty = (
                 self._saved_signature is None or signature != self._saved_signature
             )
+            self._save_button.setEnabled(self._profile_dirty)
 
         def _update_status_strip(self) -> None:
             source_badge = self._status_source_badge
@@ -6540,7 +6709,9 @@ def launch_plot_settings_panel(
                 auto_update_checked = on_save_figure is not None
 
             previous_pane = self._active_preview_pane
-            handoff_loading = previous_pane is not None and previous_pane.loading_overlay.isVisible()
+            handoff_loading = (
+                previous_pane is not None and previous_pane.loading_overlay.isVisible()
+            )
             if previous_pane is not None and previous_pane is not pane:
                 previous_pane.loading_overlay.set_active(False)
             self._active_preview_pane = pane
@@ -8043,6 +8214,7 @@ def launch_plot_settings_panel(
             style_note = QLabel(
                 "Style affects the selected layer only. Derived fit and cumulative rows inherit their base-series styling."
             )
+            style_note.setText("Style affects the selected layer only.")
             style_note.setWordWrap(True)
             style_layout.addWidget(style_note)
             style_form = QFormLayout()
@@ -8078,6 +8250,22 @@ def launch_plot_settings_panel(
                 tooltip_id="series.line_kwargs_json",
             )
             style_layout.addLayout(style_form)
+            self._series_color_row = (style_form, series_color_row)
+            self._density_mask_line_rows = [
+                (style_form, field)
+                for field in (
+                    self.series_line_width,
+                    self.series_marker,
+                    self.series_line_kwargs_json,
+                )
+            ]
+            self._density_mask_editor = None
+            if self._analysis_name == "density":
+                from .density_mask_widgets import DensityMaskEditor
+
+                self._density_mask_editor = DensityMaskEditor()
+                self._density_mask_editor.changed.connect(self._on_series_editor_changed)
+                style_layout.addWidget(self._density_mask_editor)
             if self._analysis_name == "position":
                 self._layer_copy_style_button = QPushButton("Apply this style to species")
                 self._layer_copy_style_button.setToolTip(
@@ -9389,14 +9577,8 @@ def launch_plot_settings_panel(
             return {"top", "bottom", "all"}.issubset(normalized)
 
         def _density_symmetric_1d_coordinate_locked(self) -> bool:
-            if (
-                self._analysis_name != "density"
-                or not hasattr(self, "density_x_mode")
-                or not self._has_symmetric_interface_views()
-                or self._nearest_density_mode()
-            ):
-                return False
-            return self._density_current_view_type_id() == PLOT_VIEW_1D_LINE
+            # Coordinate selection belongs to the profile, including symmetric cells.
+            return False
 
         def _sync_density_interface_coordinate(self) -> None:
             if not self._density_symmetric_1d_coordinate_locked():
@@ -9589,14 +9771,23 @@ def launch_plot_settings_panel(
 
             if self._analysis_name == "orientation":
                 from ..analysis.orientation_spatial import ALIGNMENT_RECOMPUTE
+
                 recompute_message = ALIGNMENT_RECOMPUTE
             else:
                 recompute_message = RECOMPUTE_MESSAGE
             references = self._profile_filter_options.get("interface_references") or []
-            usable = [item for item in references if item.get("can_align") and not item.get("unavailable_reason")]
+            usable = [
+                item
+                for item in references
+                if item.get("can_align") and not item.get("unavailable_reason")
+            ]
             self.interface_alignment_button.setEnabled(bool(usable))
-            available_ids = {item["metadata"]["interface_reference"]["reference_id"] for item in usable}
-            active = [value for key, value in self._interface_alignments.items() if key in available_ids]
+            available_ids = {
+                item["metadata"]["interface_reference"]["reference_id"] for item in usable
+            }
+            active = [
+                value for key, value in self._interface_alignments.items() if key in available_ids
+            ]
             if self._analysis_name == "orientation" and hasattr(self, "orientation_line_x_axis"):
                 registered = bool(active) and self._selected_interface_view() not in {"full", "top"}
                 axis = self._interface_surface_axis()
@@ -9605,26 +9796,56 @@ def launch_plot_settings_panel(
                     allowed = not (registered and item.text().strip().lower() == axis)
                     item.setEnabled(allowed)
                     if not allowed:
-                        item.setToolTip("Choose Distance for aligned interface-normal cross-sections.")
-                if registered and self.orientation_line_x_axis.currentText().strip().lower() == axis:
+                        item.setToolTip(
+                            "Choose Distance for aligned interface-normal cross-sections."
+                        )
+                if (
+                    registered
+                    and self.orientation_line_x_axis.currentText().strip().lower() == axis
+                ):
                     self.orientation_line_x_axis.blockSignals(True)
                     self._set_combo_value(self.orientation_line_x_axis, "Distance")
                     self.orientation_line_x_axis.blockSignals(False)
-            mismatches = any(value.get("allow_mismatches") and not (value.get("diagnostics") or {}).get("good_match") for value in active)
+            mismatches = any(
+                value.get("allow_mismatches")
+                and not (value.get("diagnostics") or {}).get("good_match")
+                for value in active
+            )
             status = "Applied with mismatches" if mismatches else "Applied" if active else "Off"
             self.interface_alignment_status.setText(status)
             if not usable:
-                reason = next((item.get("unavailable_reason") for item in references if item.get("unavailable_reason")), None)
-                self.interface_alignment_note.setText(reason or (recompute_message if self._analysis_name == "orientation" or not references else "Recompute density with a side-resolved sparse grid to enable interface alignment."))
+                reason = next(
+                    (
+                        item.get("unavailable_reason")
+                        for item in references
+                        if item.get("unavailable_reason")
+                    ),
+                    None,
+                )
+                self.interface_alignment_note.setText(
+                    reason
+                    or (
+                        recompute_message
+                        if self._analysis_name == "orientation" or not references
+                        else "Recompute density with a side-resolved sparse grid to enable interface alignment."
+                    )
+                )
             elif self._selected_interface_view() == "full" and active:
-                self.interface_alignment_note.setText("Alignment is saved; full-cell coordinates are displayed in this view.")
+                self.interface_alignment_note.setText(
+                    "Alignment is saved; full-cell coordinates are displayed in this view."
+                )
             elif self._analysis_name == "orientation":
                 self.interface_alignment_note.setText(
                     "Registers negative-interface sample locations for lateral spatial axes and filters. "
                     "Stored polar/azimuthal angle definitions are preserved. "
-                    "Distance-only profiles and orientation distributions are unaffected.")
+                    "Distance-only profiles and orientation distributions are unaffected."
+                )
             else:
-                self.interface_alignment_note.setText("Maps the negative interface into positive-interface lateral coordinates for spatial views." if active else "Optional registration for mirrored steps and shifted surface lattices.")
+                self.interface_alignment_note.setText(
+                    "Maps the negative interface into positive-interface lateral coordinates for spatial views."
+                    if active
+                    else "Optional registration for mirrored steps and shifted surface lattices."
+                )
 
         def _open_interface_alignment(self) -> None:
             from ..analysis.interface_alignment import InterfaceReference
@@ -9743,74 +9964,7 @@ def launch_plot_settings_panel(
             if analysis == "density":
                 mapping = QGroupBox("Mapping")
                 mapping_form = QFormLayout(mapping)
-                self._density_species_checkboxes = {}
-                species_widget = QWidget(mapping)
-                species_layout = QGridLayout(species_widget)
-                species_layout.setContentsMargins(0, 0, 0, 0)
-                species_layout.setSpacing(4)
-                species_options = self._profile_filter_options.get("density_species_options")
-                if isinstance(species_options, list) and species_options:
-                    resolved_species_options = [
-                        (
-                            str(option.get("value") or option.get("label") or "").strip(),
-                            str(option.get("label") or option.get("value") or "").strip(),
-                        )
-                        for option in species_options
-                        if isinstance(option, dict)
-                    ]
-                else:
-                    resolved_species_options = [
-                        (label, label)
-                        for label in self._density_target_filter_labels()
-                        if label != "All targets"
-                    ]
-                grouped_species_options: list[tuple[str, str]] = []
-                seen_mapping_species: set[str] = set()
-                for value, _label in resolved_species_options:
-                    mapping_species = species_mapping_label(value)
-                    if not mapping_species or mapping_species in seen_mapping_species:
-                        continue
-                    seen_mapping_species.add(mapping_species)
-                    grouped_species_options.append(
-                        (
-                            mapping_species,
-                            molecule_display_label(mapping_species)
-                            if is_molecule_species_label(mapping_species)
-                            else mapping_species,
-                        )
-                    )
-                resolved_species_options = grouped_species_options
-                option_count = max(1, len(resolved_species_options))
-                species_columns = 1
-                if option_count > 12:
-                    species_columns = 4
-                elif option_count > 6:
-                    species_columns = 3
-                elif option_count > 2:
-                    species_columns = 2
-                grid_index = 0
-                for value, label in resolved_species_options:
-                    if not value:
-                        continue
-                    checkbox = QCheckBox(label or value)
-                    checkbox.setChecked(True)
-                    checkbox.setProperty("density_species", value)
-                    checkbox.stateChanged.connect(self._handle_density_species_checkbox_changed)
-                    species_layout.addWidget(
-                        checkbox,
-                        grid_index // species_columns,
-                        grid_index % species_columns,
-                    )
-                    grid_index += 1
-                    self._density_species_checkboxes[value] = checkbox
-                if not self._density_species_checkboxes:
-                    species_layout.addWidget(QLabel("No species filters available"), 0, 0)
-                self._add_form_row(
-                    mapping_form,
-                    "Species",
-                    species_widget,
-                    tooltip_id="data.density.target",
-                )
+                mapping_form.addRow(QLabel("Show, hide, and style species in Layers."))
                 available_density_view_types = self._profile_filter_options.get(
                     "density_view_types"
                 )
@@ -10100,10 +10254,18 @@ def launch_plot_settings_panel(
                 self.orientation_angle.currentTextChanged.connect(
                     self._handle_orientation_mapping_change
                 )
-                self.orientation_heatmap_kind = self._combo(tuple(_ORIENTATION_HEATMAP_KIND_LABELS.values()))
-                self.orientation_heatmap_kind.currentTextChanged.connect(self._handle_orientation_heatmap_kind_change)
-                self.orientation_heatmap_quantity = self._combo(tuple(_ORIENTATION_SPATIAL_QUANTITY_LABELS.values()))
-                self.orientation_heatmap_quantity.currentTextChanged.connect(self._handle_orientation_mapping_change)
+                self.orientation_heatmap_kind = self._combo(
+                    tuple(_ORIENTATION_HEATMAP_KIND_LABELS.values())
+                )
+                self.orientation_heatmap_kind.currentTextChanged.connect(
+                    self._handle_orientation_heatmap_kind_change
+                )
+                self.orientation_heatmap_quantity = self._combo(
+                    tuple(_ORIENTATION_SPATIAL_QUANTITY_LABELS.values())
+                )
+                self.orientation_heatmap_quantity.currentTextChanged.connect(
+                    self._handle_orientation_mapping_change
+                )
                 self.orientation_heatmap_x_axis = self._combo(_DENSITY_X_MODE_LABELS)
                 self.orientation_heatmap_y_axis = self._combo(("Y", "X", "Z", "Distance"))
                 self._set_combo_value(self.orientation_heatmap_x_axis, "X")
@@ -10127,10 +10289,22 @@ def launch_plot_settings_panel(
                     tooltip_id="data.orientation.y_quantity",
                 )
                 self._orientation_line_quantity_row = (view_form, self.orientation_component)
-                self._add_form_row(view_form, "2D representation", self.orientation_heatmap_kind, tooltip_id="data.orientation.view_type")
+                self._add_form_row(
+                    view_form,
+                    "2D representation",
+                    self.orientation_heatmap_kind,
+                    tooltip_id="data.orientation.view_type",
+                )
                 self._orientation_heatmap_kind_row = (view_form, self.orientation_heatmap_kind)
-                self._add_form_row(view_form, "Color quantity", self.orientation_heatmap_quantity, tooltip_id="data.orientation.y_quantity")
-                self._orientation_mapping_2d_rows.append((view_form, self.orientation_heatmap_quantity))
+                self._add_form_row(
+                    view_form,
+                    "Color quantity",
+                    self.orientation_heatmap_quantity,
+                    tooltip_id="data.orientation.y_quantity",
+                )
+                self._orientation_mapping_2d_rows.append(
+                    (view_form, self.orientation_heatmap_quantity)
+                )
                 self.orientation_spatial_note = QLabel("")
                 self.orientation_spatial_note.setWordWrap(True)
                 self.orientation_spatial_note.setObjectName("sectionNote")
@@ -10812,7 +10986,7 @@ def launch_plot_settings_panel(
                 ),
                 "source_kind": source_kind,
                 "is_generated": is_generated,
-                "layer_role": "copy" if is_generated else "original",
+                "layer_role": self._series_layer_role(index),
                 "source_series_id": str(
                     descriptor.get("source_series_id") or descriptor.get("series_id") or series_id
                 ).strip(),
@@ -10834,6 +11008,9 @@ def launch_plot_settings_panel(
                 return explicit_color
             if self._series_is_generated(index):
                 return self._default_generated_series_color(index)
+            default_color = self._series_descriptor(index).get("default_color")
+            if default_color:
+                return str(default_color)
             original_source_ids: list[str] = []
             for descriptor_index, descriptor in enumerate(self._series_descriptors_data):
                 if self._series_is_generated(descriptor_index):
@@ -10860,10 +11037,15 @@ def launch_plot_settings_panel(
             return {
                 "copy": "Copy",
                 "original": "Original",
+                "mask": "Species mask",
+                "background colormap": "Background colormap",
             }.get(self._series_layer_role(index), "Layer")
 
         def _series_source_summary(self, index: int) -> str:
             descriptor = self._series_descriptor(index)
+            contributors = descriptor.get("density_heatmap_sources")
+            if isinstance(contributors, list):
+                return f"Density mask from {len(contributors)} source profile(s)"
             if self._series_is_generated(index):
                 source_id = str(descriptor.get("source_series_id") or "").strip()
                 return f"Copy of {source_id or 'source series'}"
@@ -10885,6 +11067,12 @@ def launch_plot_settings_panel(
                 self._selected_layer_title.setText(label)
                 self._selected_layer_title.setToolTip(label)
             if self._selected_layer_swatch is not None:
+                continuous = self._is_orientation_heatmap_mode() or (
+                    self._analysis_name == "position"
+                    and self._current_position_is_projection_view()
+                    and self._current_position_uses_continuous_color()
+                )
+                self._selected_layer_swatch.setVisible(not continuous)
                 color = str(state["color"])
                 swatch_color = QColor(color)
                 if not swatch_color.isValid():
@@ -10894,6 +11082,28 @@ def launch_plot_settings_panel(
                     f"border: 1px solid {light_colors()['border']};"
                     "border-radius: 4px;"
                 )
+            if (
+                self._selected_layer_swatch is not None
+                and state["layer_role"] == "background colormap"
+            ):
+                from matplotlib import colormaps
+                from matplotlib.colors import to_hex
+
+                series_id = str(self._series_descriptor(index)["series_id"])
+                name = self._density_heatmap_options_by_id.get(series_id, {}).get("cmap", "turbo")
+                try:
+                    cmap = colormaps[name]
+                    stops = ", ".join(
+                        f"stop:{fraction:g} {to_hex(cmap(fraction))}"
+                        for fraction in np.linspace(0, 1, 9)
+                    )
+                    self._selected_layer_swatch.setStyleSheet(
+                        "background: qlineargradient(x1:0,y1:0,x2:1,y2:0,"
+                        + stops
+                        + ");border-radius:4px;"
+                    )
+                except (ValueError, KeyError):
+                    self._selected_layer_swatch.hide()
             if self._series_delete_button is not None:
                 can_delete = self._series_is_generated(index)
                 self._series_delete_button.setEnabled(can_delete)
@@ -10943,47 +11153,6 @@ def launch_plot_settings_panel(
                 descriptor.get("density_species") or descriptor.get("default_label") or ""
             ).strip()
 
-        def _enabled_density_species(self) -> set[str] | None:
-            checkboxes = getattr(self, "_density_species_checkboxes", {})
-            if not isinstance(checkboxes, dict) or not checkboxes:
-                return None
-            return {
-                str(value)
-                for value, checkbox in checkboxes.items()
-                if getattr(checkbox, "isChecked", lambda: False)()
-            }
-
-        def _apply_density_enabled_species_settings(self, value: Any) -> None:
-            checkboxes = getattr(self, "_density_species_checkboxes", {})
-            if not isinstance(checkboxes, dict) or not checkboxes:
-                return
-            if not isinstance(value, (list, tuple, set)):
-                return
-            enabled = {species_mapping_label(str(item)) for item in value if str(item).strip()}
-            if not enabled:
-                return
-            available = set(checkboxes)
-            selected = enabled & available
-            if not selected:
-                return
-            self._density_species_checkbox_syncing = True
-            try:
-                for species, checkbox in checkboxes.items():
-                    checkbox.blockSignals(True)
-                    try:
-                        checkbox.setChecked(str(species) in selected)
-                    finally:
-                        checkbox.blockSignals(False)
-            finally:
-                self._density_species_checkbox_syncing = False
-
-        def _density_descriptor_passes_species_filter(self, descriptor: dict[str, Any]) -> bool:
-            enabled_species = self._enabled_density_species()
-            if enabled_species is None:
-                return True
-            target = self._density_target_for_descriptor(descriptor)
-            return not target or species_mapping_label(target) in enabled_species
-
         def _position_species_options(self) -> list[tuple[str, str]]:
             raw_options = self._profile_filter_options.get("position_species_options")
             options: list[tuple[str, str]] = []
@@ -11012,16 +11181,6 @@ def launch_plot_settings_panel(
                 options.append((value, value))
                 seen.add(value)
             return options
-
-        def _enabled_position_species(self) -> set[str] | None:
-            checkboxes = getattr(self, "_position_species_checkboxes", {})
-            if not isinstance(checkboxes, dict) or not checkboxes:
-                return None
-            return {
-                str(value)
-                for value, checkbox in checkboxes.items()
-                if getattr(checkbox, "isChecked", lambda: False)()
-            }
 
         def _density_axis_range_defaults(self, axis_id: str) -> tuple[float, float] | None:
             ranges = self._profile_filter_options.get("density_axis_ranges")
@@ -11181,12 +11340,26 @@ def launch_plot_settings_panel(
                 return PLOT_VIEW_2D_HEATMAP
             return PLOT_VIEW_1D_LINE
 
-        def _clean_density_view_state(self, state: dict[str, Any]) -> dict[str, Any]:
-            cleaned = copy_settings(state, gui=True, exclude=(
-                "_profile_filter_options", "data_contract", "source_selection", "style",
-                "density_view_states", "position_view_states", "orientation_view_states",
-                "orientation_heatmap_states",
-            ))
+        def _clean_density_view_state(
+            self, state: dict[str, Any], *, shared: bool = False
+        ) -> dict[str, Any]:
+            cleaned = (setting_values if shared else copy_settings)(
+                state,
+                gui=True,
+                exclude=(
+                    "_profile_filter_options",
+                    "data_contract",
+                    "source_selection",
+                    "style",
+                    "density_view_states",
+                    "position_view_states",
+                    "orientation_view_states",
+                    "orientation_heatmap_states",
+                    "density_enabled_species",
+                    "density_disabled_heatmap_sources",
+                    "species",
+                ),
+            )
             for key in (
                 "_profile_filter_options",
                 "data_contract",
@@ -11216,7 +11389,7 @@ def launch_plot_settings_panel(
                         "y_bin_width": None,
                         "x_bin_reducer": None,
                         "y_bin_reducer": None,
-                        "legend": False,
+                        "legend": True,
                         "markers": False,
                         "annotations": None,
                         "_gui_sync_modes": None,
@@ -11296,9 +11469,27 @@ def launch_plot_settings_panel(
             state: dict[str, Any],
         ) -> dict[str, Any]:
             merged = dict(settings)
-            merged.update(deepcopy(state))
+            merged.update(
+                {
+                    key: deepcopy(value)
+                    for key, value in state.items()
+                    if key
+                    not in {
+                        "density_enabled_species",
+                        "density_disabled_heatmap_sources",
+                        "species",
+                    }
+                }
+            )
             normalized = self._normalize_density_view_type_id(view_type)
             merged["density_active_view_type"] = normalized
+            saved_mapping = self._coerce_settings_view_mapping(state)
+            if (
+                saved_mapping is not None
+                and canonical_plot_view_id(saved_mapping.view_type_id) == normalized
+            ):
+                merged["view_mapping"] = serialize_plot_view_mapping(saved_mapping)
+                return merged
             if normalized == PLOT_VIEW_2D_HEATMAP:
                 merged["view_mapping"] = serialize_plot_view_mapping(
                     density_plot_options_to_view_mapping(
@@ -11350,8 +11541,8 @@ def launch_plot_settings_panel(
             if self._analysis_name != "density":
                 return settings
             active = self._density_active_view_type_id()
-            states = deepcopy(self._density_view_states)
-            active_state = self._clean_density_view_state(settings)
+            states = dict(self._density_view_states)
+            active_state = self._clean_density_view_state(settings, shared=True)
             active_state["_density_view_state_initialized"] = True
             active_state["density_active_view_type"] = active
             states[active] = active_state
@@ -11382,12 +11573,23 @@ def launch_plot_settings_panel(
                 return PLOT_VIEW_1D_LINE
             return self._normalize_position_view_type_id(self._position_view_type_id())
 
-        def _clean_position_view_state(self, state: dict[str, Any]) -> dict[str, Any]:
-            cleaned = copy_settings(state, gui=True, exclude=(
-                "_profile_filter_options", "data_contract", "source_selection", "style",
-                "density_view_states", "position_view_states", "orientation_view_states",
-                "orientation_heatmap_states",
-            ))
+        def _clean_position_view_state(
+            self, state: dict[str, Any], *, shared: bool = False
+        ) -> dict[str, Any]:
+            cleaned = (setting_values if shared else copy_settings)(
+                state,
+                gui=True,
+                exclude=(
+                    "_profile_filter_options",
+                    "data_contract",
+                    "source_selection",
+                    "style",
+                    "density_view_states",
+                    "position_view_states",
+                    "orientation_view_states",
+                    "orientation_heatmap_states",
+                ),
+            )
             for key in (
                 "_profile_filter_options",
                 "data_contract",
@@ -11513,8 +11715,8 @@ def launch_plot_settings_panel(
             if self._analysis_name != "position":
                 return settings
             active = self._position_active_view_type_id()
-            states = deepcopy(self._position_view_states)
-            active_state = self._clean_position_view_state(settings)
+            states = dict(self._position_view_states)
+            active_state = self._clean_position_view_state(settings, shared=True)
             active_state["_position_view_state_initialized"] = True
             active_state["position_active_view_type"] = active
             states[active] = active_state
@@ -11541,12 +11743,23 @@ def launch_plot_settings_panel(
                 )
             return self._orientation_active_view_type
 
-        def _clean_orientation_view_state(self, state: dict[str, Any]) -> dict[str, Any]:
-            cleaned = copy_settings(state, gui=True, exclude=(
-                "_profile_filter_options", "data_contract", "source_selection", "style",
-                "density_view_states", "position_view_states", "orientation_view_states",
-                "orientation_heatmap_states",
-            ))
+        def _clean_orientation_view_state(
+            self, state: dict[str, Any], *, shared: bool = False
+        ) -> dict[str, Any]:
+            cleaned = (setting_values if shared else copy_settings)(
+                state,
+                gui=True,
+                exclude=(
+                    "_profile_filter_options",
+                    "data_contract",
+                    "source_selection",
+                    "style",
+                    "density_view_states",
+                    "position_view_states",
+                    "orientation_view_states",
+                    "orientation_heatmap_states",
+                ),
+            )
             for key in (
                 "_profile_filter_options",
                 "data_contract",
@@ -11670,15 +11883,23 @@ def launch_plot_settings_panel(
                 previous_mapping = self._coerce_settings_view_mapping(state)
                 if previous_mapping is not None and "orientation_heatmap_kind" not in state:
                     try:
-                        previous_options = orientation_view_mapping_to_plot_options(previous_mapping)
+                        previous_options = orientation_view_mapping_to_plot_options(
+                            previous_mapping
+                        )
                     except ValueError:
                         previous_options = {}
                     if previous_options.get("component") == "heatmap":
-                        explicit_axes = any(key in previous_mapping.fixed_values for key in
-                                            ("orientation_heatmap_x_axis", "orientation_heatmap_y_axis"))
+                        explicit_axes = any(
+                            key in previous_mapping.fixed_values
+                            for key in ("orientation_heatmap_x_axis", "orientation_heatmap_y_axis")
+                        )
                         merged.update(previous_options)
-                        merged["orientation_heatmap_kind"] = previous_options.get("orientation_heatmap_kind") or ("spatial" if explicit_axes else "distribution")
-                        merged["orientation_heatmap_quantity"] = previous_options.get("orientation_heatmap_quantity") or "average"
+                        merged["orientation_heatmap_kind"] = previous_options.get(
+                            "orientation_heatmap_kind"
+                        ) or ("spatial" if explicit_axes else "distribution")
+                        merged["orientation_heatmap_quantity"] = (
+                            previous_options.get("orientation_heatmap_quantity") or "average"
+                        )
                 merged["view_mapping"] = serialize_plot_view_mapping(
                     orientation_plot_options_to_view_mapping(
                         component="heatmap",
@@ -11736,8 +11957,8 @@ def launch_plot_settings_panel(
             if self._analysis_name != "orientation":
                 return settings
             active = self._orientation_active_view_type_id()
-            states = deepcopy(self._orientation_view_states)
-            active_state = self._clean_orientation_view_state(settings)
+            states = dict(self._orientation_view_states)
+            active_state = self._clean_orientation_view_state(settings, shared=True)
             active_state["_orientation_view_state_initialized"] = True
             active_state["orientation_active_view_type"] = active
             states[active] = active_state
@@ -11745,53 +11966,6 @@ def launch_plot_settings_panel(
             merged["orientation_active_view_type"] = active
             merged["orientation_view_states"] = states
             return merged
-
-        def _sync_density_species_selection_for_view_type(
-            self,
-            *,
-            record_snapshot: bool = True,
-        ) -> None:
-            if self._analysis_name != "density":
-                return
-            checkboxes = getattr(self, "_density_species_checkboxes", {})
-            if not isinstance(checkboxes, dict) or not checkboxes:
-                return
-            view_type_id = self._density_current_view_type_id()
-            previous_view_type_id = self._density_previous_view_type_id
-            self._density_previous_view_type_id = view_type_id
-            if canonical_plot_view_id(view_type_id) == PLOT_VIEW_2D_HEATMAP:
-                if previous_view_type_id != view_type_id and record_snapshot:
-                    self._density_1d_enabled_species_snapshot = self._enabled_density_species()
-                active_value = next(
-                    (str(value) for value, checkbox in checkboxes.items() if checkbox.isChecked()),
-                    next(iter(checkboxes)),
-                )
-                self._density_species_checkbox_syncing = True
-                try:
-                    for value, checkbox in checkboxes.items():
-                        checkbox.blockSignals(True)
-                        try:
-                            checkbox.setChecked(str(value) == active_value)
-                        finally:
-                            checkbox.blockSignals(False)
-                finally:
-                    self._density_species_checkbox_syncing = False
-                return
-            if (
-                canonical_plot_view_id(previous_view_type_id) == PLOT_VIEW_2D_HEATMAP
-                and self._density_1d_enabled_species_snapshot is not None
-            ):
-                enabled = set(self._density_1d_enabled_species_snapshot)
-                self._density_species_checkbox_syncing = True
-                try:
-                    for value, checkbox in checkboxes.items():
-                        checkbox.blockSignals(True)
-                        try:
-                            checkbox.setChecked(str(value) in enabled)
-                        finally:
-                            checkbox.blockSignals(False)
-                finally:
-                    self._density_species_checkbox_syncing = False
 
         def _coordination_contract(self) -> PlotDataContract:
             contract = self._coordination_data_contract
@@ -12154,8 +12328,11 @@ def launch_plot_settings_panel(
             axis = self._interface_surface_axis()
             references = self._profile_filter_options.get("interface_references") or []
             registered = view not in {"full", "top"} and any(
-                item.get("can_align") and (item.get("metadata") or {}).get("interface_reference", {}).get("reference_id") in self._interface_alignments
-                for item in references)
+                item.get("can_align")
+                and (item.get("metadata") or {}).get("interface_reference", {}).get("reference_id")
+                in self._interface_alignments
+                for item in references
+            )
             if registered:
                 for widget in (self.orientation_heatmap_x_axis, self.orientation_heatmap_y_axis):
                     if widget.currentText().strip().lower() == axis:
@@ -12222,7 +12399,6 @@ def launch_plot_settings_panel(
             warning = getattr(self, "_orientation_spatial_axes_warning", "")
             if warning:
                 self.orientation_spatial_note.setText("Warning: " + warning)
-
 
         def _swap_orientation_spatial_axes(self) -> None:
             x, y = (
@@ -12294,8 +12470,12 @@ def launch_plot_settings_panel(
             return orientation_plot_options_to_view_mapping(
                 component=component,
                 angle=angle_role,
-                heatmap_kind=self._selected_orientation_heatmap_kind() if component == "heatmap" else None,
-                heatmap_quantity=self._selected_orientation_heatmap_quantity() if component == "heatmap" and self._orientation_spatial_mode() else None,
+                heatmap_kind=self._selected_orientation_heatmap_kind()
+                if component == "heatmap"
+                else None,
+                heatmap_quantity=self._selected_orientation_heatmap_quantity()
+                if component == "heatmap" and self._orientation_spatial_mode()
+                else None,
                 heatmap_x_axis=x_axis,
                 heatmap_y_axis=y_axis,
                 line_x_axis=(
@@ -12514,7 +12694,6 @@ def launch_plot_settings_panel(
                     if not isinstance(target_state, dict):
                         target_state = self._default_density_view_state(next_view)
                     self._apply_density_view_state(next_view, target_state)
-            self._sync_density_species_selection_for_view_type()
             self._apply_density_default_bin_width_texts()
             self._refresh_widget_states()
             self._update_density_contract_summary()
@@ -12546,51 +12725,6 @@ def launch_plot_settings_panel(
             self._refresh_widget_states()
             self._record_history_after_non_text_change()
             self._schedule_preview_update()
-
-        def _handle_density_species_checkbox_changed(self, *_unused: object) -> None:
-            if self._analysis_name != "density":
-                return
-            if self._density_species_checkbox_syncing:
-                return
-            if self._is_density_heatmap_mode():
-                checkboxes = getattr(self, "_density_species_checkboxes", {})
-                sender = self.sender()
-                if isinstance(checkboxes, dict) and checkboxes:
-                    active_value = next(
-                        (
-                            str(value)
-                            for value, checkbox in checkboxes.items()
-                            if checkbox is sender and checkbox.isChecked()
-                        ),
-                        None,
-                    )
-                    if active_value is None:
-                        active_value = next(
-                            (
-                                str(value)
-                                for value, checkbox in checkboxes.items()
-                                if checkbox.isChecked()
-                            ),
-                            next(iter(checkboxes)),
-                        )
-                    self._density_species_checkbox_syncing = True
-                    try:
-                        for value, checkbox in checkboxes.items():
-                            checkbox.blockSignals(True)
-                            try:
-                                checkbox.setChecked(str(value) == active_value)
-                            finally:
-                                checkbox.blockSignals(False)
-                    finally:
-                        self._density_species_checkbox_syncing = False
-            self._record_history_after_non_text_change()
-            self._handle_series_identity_change()
-
-        def _handle_position_species_checkbox_changed(self, *_unused: object) -> None:
-            if self._analysis_name != "position":
-                return
-            self._record_history_after_non_text_change()
-            self._handle_series_identity_change()
 
         def _handle_coordination_mapping_change(self, *_unused: object) -> None:
             self._update_coordination_contract_summary()
@@ -12889,33 +13023,7 @@ def launch_plot_settings_panel(
         def _build_position_mapping_sections(self, layout: QVBoxLayout) -> None:
             mapping_group = QGroupBox("Mapping")
             mapping_form = QFormLayout(mapping_group)
-            self._position_species_checkboxes = {}
-            species_widget = QWidget(mapping_group)
-            species_layout = QGridLayout(species_widget)
-            species_layout.setContentsMargins(0, 0, 0, 0)
-            species_layout.setSpacing(4)
-            position_species_options = self._position_species_options()
-            option_count = max(1, len(position_species_options))
-            species_columns = 1
-            if option_count >= 12:
-                species_columns = 4
-            elif option_count >= 7:
-                species_columns = 3
-            elif option_count >= 4:
-                species_columns = 2
-            for grid_index, (value, label) in enumerate(position_species_options):
-                checkbox = QCheckBox(label)
-                checkbox.setChecked(True)
-                checkbox.setProperty("position_species", value)
-                checkbox.stateChanged.connect(self._handle_position_species_checkbox_changed)
-                species_layout.addWidget(
-                    checkbox,
-                    grid_index // species_columns,
-                    grid_index % species_columns,
-                )
-                self._position_species_checkboxes[value] = checkbox
-            if not self._position_species_checkboxes:
-                species_layout.addWidget(QLabel("No species filters available"), 0, 0)
+            mapping_form.addRow(QLabel("Show, hide, and style species in Layers."))
             self.position_mapping_preset = self._combo(
                 ["Custom", *list(_POSITION_GUI_PRESET_LABEL_BY_ID.values())]
             )
@@ -12965,12 +13073,6 @@ def launch_plot_settings_panel(
                 self._handle_position_mapping_preview_change
             )
             self.position_mapping_split_by = QLabel("atom")
-            self._add_form_row(
-                mapping_form,
-                "Species",
-                species_widget,
-                tooltip_id="data.profile.species",
-            )
             self._add_form_row(
                 mapping_form,
                 "Preset",
@@ -13266,7 +13368,8 @@ def launch_plot_settings_panel(
                 plot_family=plot_family,
                 layer_kind=layer_kind,
                 show_visibility_label=is_line_family or is_heatmap_family,
-                show_style=is_line_family,
+                show_style=is_line_family
+                or (self._analysis_name == "density" and is_heatmap_family),
                 show_markers=is_line_family,
                 show_derived_lines=is_line_family and active_layer_enabled,
                 show_uncertainty=self._error_supported_for_current_view() and active_layer_enabled,
@@ -13293,16 +13396,17 @@ def launch_plot_settings_panel(
                     show_advanced_legend=not continuous_color,
                     show_advanced_lines=not continuous_color,
                 )
+            is_density_mask = self._analysis_name == "density" and plot_family == "heatmap"
             is_line = plot_family == "line"
-            show_heatmap = plot_family == "heatmap"
+            show_heatmap = plot_family == "heatmap" and not is_density_mask
             return _FigureInspectorCapabilities(
                 plot_family=plot_family,
-                show_legend=is_line,
+                show_legend=is_line or is_density_mask,
                 show_lines=is_line,
                 show_heatmap=show_heatmap,
                 show_colorbar=show_heatmap,
                 show_axis_transforms=is_line,
-                show_advanced_legend=is_line,
+                show_advanced_legend=is_line or is_density_mask,
                 show_advanced_lines=is_line,
             )
 
@@ -13529,6 +13633,14 @@ def launch_plot_settings_panel(
             return bool(descriptor.get("is_generated", False))
 
         def _series_layer_role(self, index: int) -> str:
+            if self._is_density_heatmap_mode():
+                series_id = str(self._series_descriptor(index).get("series_id") or "")
+                return (
+                    "background colormap"
+                    if self._density_heatmap_options_by_id.get(series_id, {}).get("render_mode")
+                    == "colormap"
+                    else "mask"
+                )
             return "copy" if self._series_is_generated(index) else "original"
 
         def _default_generated_series_color(self, index: int) -> str:
@@ -13663,12 +13775,25 @@ def launch_plot_settings_panel(
         def _rebuild_series_display_rows(self) -> None:
             rows: list[dict[str, Any]] = []
             self._series_species_members = {}
-            if self._analysis_name == "position":
+            if self._analysis_name in {"position", "density"}:
                 for index in range(len(self._series_labels_data)):
                     species = self._layer_species(index)
                     self._series_species_members.setdefault(species, []).append(index)
+                if self._analysis_name == "density" and any(
+                    members[-1] - members[0] + 1 != len(members)
+                    for members in self._series_species_members.values()
+                ):
+                    # A custom interleaved stack must stay in its actual drawing
+                    # order rather than being silently regrouped by the browser.
+                    self._series_species_members = {}
+                    self._series_display_rows = [
+                        {"kind": "base", "base_index": index}
+                        for index in range(len(self._series_labels_data))
+                    ]
+                    return
                 for species, members in self._series_species_members.items():
-                    rows.append({"kind": "species", "species": species, "base_index": -1})
+                    if len(members) > 1:
+                        rows.append({"kind": "species", "species": species, "base_index": -1})
                     rows.extend(
                         {"kind": "base", "base_index": index, "species": species}
                         for index in members
@@ -13680,7 +13805,9 @@ def launch_plot_settings_panel(
 
         def _layer_species(self, index: int) -> str:
             descriptor = self._series_descriptor(index)
-            species = str(descriptor.get("position_species") or "").strip()
+            species = str(
+                descriptor.get("position_species") or descriptor.get("density_species") or ""
+            ).strip()
             if species:
                 return species
             label = str(descriptor.get("default_label") or self._series_labels_data[index])
@@ -13910,6 +14037,8 @@ def launch_plot_settings_panel(
                 ):
                     self._set_active_series_child_kind("base")
             else:
+                if self._is_orientation_heatmap_mode():
+                    checked = True
                 if checked and self._is_orientation_heatmap_mode():
                     for i in range(len(self._series_enabled_data)):
                         if i != index:
@@ -13941,6 +14070,11 @@ def launch_plot_settings_panel(
             except ValueError:
                 return
             target_index = min(max(current_index + delta, 0), len(current_ids) - 1)
+            if self._is_density_heatmap_mode():
+                if self._series_layer_role(current_index) == "background colormap":
+                    return
+                if self._series_layer_role(0) == "background colormap":
+                    target_index = max(1, target_index)
             if self._analysis_name == "position":
                 members = self._series_species_members.get(self._layer_species(current_index), [])
                 rank = members.index(current_index)
@@ -14226,7 +14360,7 @@ def launch_plot_settings_panel(
                 item.setData(Qt.ItemDataRole.UserRole, f"species:{species}")
                 item.setData(Qt.ItemDataRole.UserRole + 1, "species")
                 item.setToolTip(
-                    f"{species}: {len(members)} trajectories, {enabled_count} visible. "
+                    f"{species}: {len(members)} layers, {enabled_count} visible. "
                     "Click the heading to collapse or expand. Click its checkbox to show or hide the species. "
                     "Keyboard: Left/Right to collapse/expand, Space to toggle visibility."
                 )
@@ -14236,7 +14370,7 @@ def launch_plot_settings_panel(
                         "kind": "species",
                         "species": species,
                         "colors": light_colors(),
-                        "text": f"{species} · {len(members)} trajectories · {enabled_count} visible",
+                        "text": f"{species} · {len(members)} layers · {enabled_count} visible",
                         "checked": enabled_count == len(members),
                         "partial": 0 < enabled_count < len(members),
                         "collapsed": species in self._series_collapsed_species,
@@ -14272,7 +14406,7 @@ def launch_plot_settings_panel(
             heatmap_active = self._is_orientation_heatmap_mode()
             color_token = (
                 ""
-                if heatmap_active
+                if heatmap_active or base_state["layer_role"] == "background colormap"
                 else (
                     (
                         self._series_fit_color_data[base_index].strip()
@@ -14301,23 +14435,37 @@ def launch_plot_settings_panel(
                 else str(base_state["layer_role"])
             )
             series_id = str(item.data(Qt.ItemDataRole.UserRole) or "")
-            group_members = self._series_species_members.get(self._layer_species(base_index), [])
+            group_members = (
+                self._series_species_members.get(self._layer_species(base_index), [])
+                if self._analysis_name == "position"
+                else []
+            )
+            background = base_state["layer_role"] == "background colormap"
+            first_mask = int(
+                self._is_density_heatmap_mode()
+                and self._series_layer_role(0) == "background colormap"
+            )
             item.setData(
                 _SERIES_ROW_STATE_ROLE,
                 {
                     "text": self._display_row_text(index).replace("Â·", "-"),
                     "checked": enabled,
+                    "exclusive": heatmap_active,
                     "enabled": enabled,
                     "selected": self.series_list.currentRow() == index,
                     "color_token": color_token,
                     "kind": kind,
                     "layer_role": layer_role,
-                    "can_move_up": base_index != group_members[0]
-                    if group_members
-                    else base_index > 0,
-                    "can_move_down": base_index != group_members[-1]
-                    if group_members
-                    else base_index < len(self._series_labels_data) - 1,
+                    "can_move_up": not background
+                    and (
+                        base_index != group_members[0] if group_members else base_index > first_mask
+                    ),
+                    "can_move_down": not background
+                    and (
+                        base_index != group_members[-1]
+                        if group_members
+                        else base_index < len(self._series_labels_data) - 1
+                    ),
                     "tooltip_text": item.toolTip(),
                     "colors": light_colors(),
                     "series_id": series_id,
@@ -14327,8 +14475,29 @@ def launch_plot_settings_panel(
                 self.series_list.notifyRowChanged(index)
 
         def _sync_series_selection_widgets(self, selected_index: int) -> None:
-            view_anchor = self._current_series_list_view_anchor()
+            old_rows = self._series_display_rows
             self._rebuild_series_display_rows()
+            row_keys = tuple(
+                (
+                    row.get("species"),
+                    row.get("kind"),
+                    row.get("base_index"),
+                    self._series_descriptor(row["base_index"]).get("series_id")
+                    if row.get("base_index", -1) >= 0
+                    else None,
+                )
+                if isinstance(row, dict)
+                else tuple(row)
+                for row in self._series_display_rows
+            )
+            if getattr(self, "_series_browser_structure", None) == row_keys:
+                self._refresh_active_series_list_widgets()
+                return
+            new_rows = self._series_display_rows
+            self._series_display_rows = old_rows
+            view_anchor = self._current_series_list_view_anchor()
+            self._series_display_rows = new_rows
+            self._series_browser_structure = row_keys
             old_signal_block = self.series_list.blockSignals(True)
             self.series_list.setUpdatesEnabled(False)
             try:
@@ -14478,7 +14647,7 @@ def launch_plot_settings_panel(
 
             self._data_export_enabled_only = QCheckBox("Enabled series only")
             self._data_export_enabled_only.setChecked(True)
-            self._data_export_enabled_only.setEnabled(False)
+            self._data_export_enabled_only.toggled.connect(self._refresh_widget_states)
             form.addRow("", self._data_export_enabled_only)
 
             self._data_export_include_metadata = QCheckBox("Include metadata comments")
@@ -14507,10 +14676,6 @@ def launch_plot_settings_panel(
             total_count = len(self._series_enabled_data)
             view_type = "2D" if self._is_density_heatmap_mode() else "1D"
             species_text = ""
-            if self._analysis_name == "density":
-                species = self._enabled_density_species()
-                if species:
-                    species_text = "; species=" + ",".join(sorted(species))
             axes_text = ""
             if self._analysis_name == "density" and self._is_density_heatmap_mode():
                 x_axis_widget = getattr(self, "density_2d_x_axis", None)
@@ -14522,9 +14687,14 @@ def launch_plot_settings_panel(
                 )
             elif hasattr(self, "density_x_quantity") and self.density_x_quantity is not None:
                 axes_text = f"; x={self.density_x_quantity.currentText()}"
+            selection = f"{enabled_count}/{total_count} enabled series"
+            if (
+                self._data_export_enabled_only is not None
+                and not self._data_export_enabled_only.isChecked()
+            ):
+                selection = f"all {total_count} series, including hidden layers"
             self._data_export_summary_label.setText(
-                f"Exports the current plotted data from {enabled_count}/{total_count} "
-                f"enabled series; view={view_type}{species_text}{axes_text}."
+                f"Exports the current view from {selection}; view={view_type}{species_text}{axes_text}."
             )
 
         def _build_data_tab(self) -> None:
@@ -14532,11 +14702,6 @@ def launch_plot_settings_panel(
             self._build_analysis_data_sections(layout)
             self._build_binning_section(layout)
             self._build_data_export_section(layout)
-            hint = QLabel(
-                "Data controls decide what gets plotted. Layer styling, annotations, uncertainty, and derived lines live in the Layers workspace."
-            )
-            hint.setWordWrap(True)
-            layout.addWidget(hint)
             layout.addStretch(1)
 
         def _build_advanced_tab(self) -> None:
@@ -14841,6 +15006,11 @@ def launch_plot_settings_panel(
 
                 override = ""
                 series_override = overrides_by_id.get(descriptor["series_id"])
+                self._density_heatmap_options_by_id[descriptor["series_id"]] = deepcopy(
+                    series_override.get("heatmap") or {}
+                    if isinstance(series_override, dict)
+                    else {}
+                )
                 if isinstance(series_override, dict):
                     raw_override = series_override.get("label_override")
                     if raw_override is not None:
@@ -15149,6 +15319,7 @@ def launch_plot_settings_panel(
                 ]
                 self._materialize_series_colors()
                 self._apply_series_id_order(_coerce_series_order(settings.get("series_order")))
+                self._normalize_density_background()
                 self._validate_series_state_lengths()
                 selected = self._series_active_index if self._series_active_index < count else 0
                 self._sync_series_selection_widgets(selected)
@@ -15178,6 +15349,14 @@ def launch_plot_settings_panel(
                 self.series_label.setText(self._series_label_overrides_data[index])
                 self.series_color.setText(self._series_colors_data[index])
                 self.series_alpha.setText(self._series_alpha_data[index])
+                if self._density_mask_editor is not None:
+                    series_id = str(self._series_descriptor(index)["series_id"])
+                    self._density_mask_editor.set_options(
+                        self._density_heatmap_options_by_id.get(series_id, {})
+                    )
+                    self._density_mask_editor.set_resolved(
+                        self._last_preview_state.get("heatmap_layers", {}).get(series_id, {})
+                    )
                 self.series_line_width.setText(self._series_line_widths_data[index])
                 self._set_combo_value(self.series_marker, self._series_markers_data[index])
                 if hasattr(self, "_series_error_mode"):
@@ -15346,6 +15525,8 @@ def launch_plot_settings_panel(
             if self._series_fit_style_note is not None:
                 self._series_fit_style_note.hide()
             self._refresh_widget_states()
+
+            self._refresh_resolved_setting_placeholders()
 
         def _refresh_error_stat_choices(self, index: int) -> None:
             if not hasattr(self, "_series_error_stat"):
@@ -15787,7 +15968,8 @@ def launch_plot_settings_panel(
                     self._series_fit_line_style.currentText().strip()
                 )
             self._series_line_widths_data[index] = self.series_line_width.text().strip()
-            self._series_markers_data[index] = self.series_marker.currentText().strip()
+            marker = self.series_marker.currentText().strip()
+            self._series_markers_data[index] = "" if marker == "auto" else marker
             self._series_line_kwargs_data[index] = (
                 self.series_line_kwargs_json.toPlainText().strip()
             )
@@ -15899,7 +16081,71 @@ def launch_plot_settings_panel(
             self._update_series_cumulative_summary(index)
             self._update_series_fit_summary(index)
 
+        def _normalize_density_background(self, *, preferred: str | None = None) -> None:
+            if not self._is_density_heatmap_mode():
+                return
+            ids = self._current_series_id_order()
+            maps = [
+                series_id
+                for series_id in ids
+                if self._density_heatmap_options_by_id.get(series_id, {}).get("render_mode")
+                == "colormap"
+            ]
+            if not maps:
+                return
+            enabled = [
+                series_id
+                for index, series_id in enumerate(ids)
+                if self._series_enabled_data[index] and series_id in maps
+            ]
+            background = preferred if preferred in maps else (enabled or maps)[0]
+            for series_id in maps:
+                if series_id != background:
+                    self._density_heatmap_options_by_id[series_id] = {
+                        **self._density_heatmap_options_by_id[series_id],
+                        "render_mode": "mask",
+                    }
+            if len(maps) > 1 and hasattr(self, "_status_label"):
+                self._status_label.setText(
+                    "This view uses one background colormap; additional colormaps were converted to species masks."
+                )
+            if ids[0] != background:
+                selected = (
+                    self._series_descriptor(self._series_active_index).get("series_id")
+                    if 0 <= self._series_active_index < len(ids)
+                    else None
+                )
+                self._apply_series_id_order(
+                    [background, *[series_id for series_id in ids if series_id != background]]
+                )
+                self._series_active_index = (
+                    self._current_series_id_order().index(selected) if selected in ids else 0
+                )
+
         def _persist_active_series_editor(self) -> None:
+            if (
+                self._density_mask_editor is not None
+                and self._is_density_heatmap_mode()
+                and 0 <= self._series_active_index < len(self._series_descriptors_data)
+                and not self._series_syncing
+            ):
+                series_id = str(self._series_descriptor(self._series_active_index)["series_id"])
+                options = self._density_mask_editor.raw_options()
+                previous = self._density_heatmap_options_by_id.get(series_id, {})
+                if (
+                    options["render_mode"] == "colormap"
+                    and previous.get("render_mode", "mask") != "colormap"
+                ):
+                    options["colorbar_enabled"] = True
+                    for other_id, other in self._density_heatmap_options_by_id.items():
+                        if other_id != series_id and other.get("render_mode") == "colormap":
+                            self._density_heatmap_options_by_id[other_id] = {
+                                **other,
+                                "render_mode": "mask",
+                            }
+                    self._density_mask_editor.set_options(options)
+                self._density_heatmap_options_by_id[series_id] = options
+                self._normalize_density_background(preferred=series_id)
             if self._series_active_is_cumulative_child:
                 self._persist_cumulative_series_editor(self._series_active_index)
             elif self._series_active_is_fit_child:
@@ -15913,11 +16159,76 @@ def launch_plot_settings_panel(
             if (
                 not self._preview_loading
                 and not force_full_render
+                and not self._preview_timer.isActive()
+                and self._is_density_heatmap_mode()
+                and self._apply_density_mask_updates_to_canvas()
+            ):
+                self._preview_timer.stop()
+                return
+            if (
+                not self._is_density_heatmap_mode()
+                and not self._preview_loading
+                and not force_full_render
                 and self._apply_series_artist_updates_to_canvas()
             ):
                 self._preview_timer.stop()
                 return
             self._schedule_preview_update()
+
+        def _apply_density_mask_updates_to_canvas(self) -> bool:
+            states = self._last_preview_state.get("heatmap_layers")
+            if not states or self._preview_canvas is None or self._preview_figure is None:
+                return False
+            from .density_masks import update_density_masks
+
+            try:
+                settings = self._collect_settings()
+                order = [str(d["series_id"]) for d in self._series_descriptors_data]
+                overrides = deepcopy(settings.get("series_overrides") or {})
+                for index, series_id in enumerate(order):
+                    overrides.setdefault(series_id, {})["label_override"] = (
+                        self._effective_series_label(index)
+                    )
+                if not update_density_masks(
+                    states, overrides, order, style=self._preview_plot_style(settings)
+                ):
+                    return False
+            except (ValueError, TypeError, KeyError):
+                return False
+            visible = [
+                states[key] for key in order if key in states and states[key].get("enabled", True)
+            ]
+            exported = [
+                {
+                    key: layer[key]
+                    for key in (
+                        "series_id",
+                        "series_label",
+                        "species",
+                        "x_edges",
+                        "y_edges",
+                        "values",
+                        "value_label",
+                        "normalization_divisor",
+                    )
+                }
+                for layer in visible
+            ]
+            self._last_preview_state["plotted_heatmaps"] = exported
+            if len(exported) == 1:
+                ax = self._preview_figure.axes[0]
+                self._last_preview_state["plotted_heatmap"] = {
+                    **exported[0],
+                    "x_label": ax.get_xlabel(),
+                    "y_label": ax.get_ylabel(),
+                }
+            else:
+                self._last_preview_state.pop("plotted_heatmap", None)
+            self._refresh_preview_legend(settings)
+            self._refresh_resolved_setting_placeholders()
+            self._preview_canvas.draw_incremental()
+            self._refresh_shell_state()
+            return True
 
         def _fit_preview_requires_full_render_sender(self, sender: object | None) -> bool:
             return sender in {
@@ -16048,42 +16359,68 @@ def launch_plot_settings_panel(
         def _on_series_editor_changed(self, *_unused: object) -> None:
             if self._series_syncing:
                 return
-            sender = self.sender()
-            self._persist_active_series_editor()
-            self._refresh_widget_states()
-            if not self._sender_is_text_editor():
-                self._record_history_after_non_text_change()
-            self._schedule_or_apply_series_preview_update(
-                force_full_render=self._derived_preview_requires_full_render_sender(sender)
-            )
+            self._fast_layer_collect = True
+            try:
+                sender = self.sender()
+                self._persist_active_series_editor()
+                if sender is self._density_mask_editor:
+                    self._fast_layer_collect = False
+                    self._sync_series_selection_widgets(self._series_active_index)
+                self._refresh_widget_states()
+                if not self._sender_is_text_editor():
+                    self._record_history_after_non_text_change()
+                self._schedule_or_apply_series_preview_update(
+                    force_full_render=self._derived_preview_requires_full_render_sender(sender)
+                )
+
+            finally:
+                self._fast_layer_collect = False
+                self._last_incremental_sender = self.sender()
 
         def _on_series_label_changed(self, *_unused: object) -> None:
-            if self._series_syncing:
-                return
-            index = self._series_active_index
-            if index < 0 or index >= len(self._series_labels_data):
-                return
-            if self._series_active_is_fit_child:
-                self._series_fit_label_overrides_data[index] = self.series_label.text().strip()
-            else:
-                self._series_label_overrides_data[index] = self.series_label.text().strip()
-                if hasattr(self, "_series_fit_label") and self._series_fit_label is not None:
-                    self._series_fit_label.setPlaceholderText(self._fit_effective_label(index))
-                if hasattr(self, "_series_error_label") and self._series_error_label is not None:
-                    self._series_error_label.setPlaceholderText(self._error_effective_label(index))
-            self._update_selected_layer_card(index)
-            self._refresh_active_series_list_widgets()
-            self._schedule_or_apply_series_preview_update()
+            previous_collect = self._fast_layer_collect
+            self._fast_layer_collect = True
+            try:
+                if self._series_syncing:
+                    return
+                index = self._series_active_index
+                if index < 0 or index >= len(self._series_labels_data):
+                    return
+                if self._series_active_is_fit_child:
+                    self._series_fit_label_overrides_data[index] = self.series_label.text().strip()
+                else:
+                    self._series_label_overrides_data[index] = self.series_label.text().strip()
+                    if hasattr(self, "_series_fit_label") and self._series_fit_label is not None:
+                        self._series_fit_label.setPlaceholderText(self._fit_effective_label(index))
+                    if (
+                        hasattr(self, "_series_error_label")
+                        and self._series_error_label is not None
+                    ):
+                        self._series_error_label.setPlaceholderText(
+                            self._error_effective_label(index)
+                        )
+                self._update_selected_layer_card(index)
+                self._refresh_active_series_list_widgets()
+                self._schedule_or_apply_series_preview_update()
+            finally:
+                self._fast_layer_collect = previous_collect
+                self._last_incremental_sender = self.sender()
 
         def _on_series_fit_label_changed(self, *_unused: object) -> None:
-            if self._series_syncing:
-                return
-            index = self._series_active_index
-            if index < 0 or index >= len(self._series_fit_label_overrides_data):
-                return
-            self._series_fit_label_overrides_data[index] = self._series_fit_label.text().strip()
-            self._refresh_active_series_list_widgets()
-            self._schedule_or_apply_series_preview_update(force_full_render=True)
+            previous_collect = self._fast_layer_collect
+            self._fast_layer_collect = True
+            try:
+                if self._series_syncing:
+                    return
+                index = self._series_active_index
+                if index < 0 or index >= len(self._series_fit_label_overrides_data):
+                    return
+                self._series_fit_label_overrides_data[index] = self._series_fit_label.text().strip()
+                self._refresh_active_series_list_widgets()
+                self._schedule_or_apply_series_preview_update(force_full_render=True)
+            finally:
+                self._fast_layer_collect = previous_collect
+                self._last_incremental_sender = self.sender()
 
         def _initialize_normalization_data(self, settings: dict[str, Any]) -> None:
             count = len(self._series_labels_data)
@@ -16205,13 +16542,19 @@ def launch_plot_settings_panel(
             self._status_label.setText("Copied normalization settings to all layers.")
 
         def _on_normalization_editor_changed(self, *_unused: object) -> None:
-            if self._normalization_syncing:
-                return
-            self._persist_normalization_editor(self._series_active_index)
-            self._refresh_widget_states()
-            if not self._sender_is_text_editor():
-                self._record_history_after_non_text_change()
-            self._schedule_preview_update()
+            previous_collect = self._fast_layer_collect
+            self._fast_layer_collect = True
+            try:
+                if self._normalization_syncing:
+                    return
+                self._persist_normalization_editor(self._series_active_index)
+                self._refresh_widget_states()
+                if not self._sender_is_text_editor():
+                    self._record_history_after_non_text_change()
+                self._schedule_preview_update()
+            finally:
+                self._fast_layer_collect = previous_collect
+                self._last_incremental_sender = self.sender()
 
         def _update_normalization_warning(self) -> None:
             if not hasattr(self, "normalization_warning"):
@@ -16826,6 +17169,19 @@ def launch_plot_settings_panel(
             self._schedule_preview_update()
 
         def _preview_debounce_ms_for_sender(self, sender: object | None) -> int:
+            if (
+                sender is not None
+                and self._is_density_heatmap_mode()
+                and sender
+                in {
+                    self._density_mask_editor,
+                    self.series_color,
+                    self.series_alpha,
+                    self.series_label,
+                    self.series_show_in_legend,
+                }
+            ):
+                return _AUTO_PREVIEW_STYLE_DEBOUNCE_MS
             if sender is None:
                 return _AUTO_PREVIEW_DEBOUNCE_MS
             data_widgets = {
@@ -16928,6 +17284,7 @@ def launch_plot_settings_panel(
         def _schedule_preview_update(self, *_unused: object) -> None:
             if self._suspend_preview_events:
                 return
+            self._state_timer.start(0)
             sender = self.sender()
             # A change to the retained canvas would be overwritten by the
             # running render. Replay the complete latest settings instead.
@@ -17069,7 +17426,9 @@ def launch_plot_settings_panel(
                 self._active_preview_pane.loading_overlay.set_active(
                     bool(active or self._pending_preview_request is not None)
                 )
-                self._active_preview_pane.loading_overlay.set_progress(self._preview_activity_progress)
+                self._active_preview_pane.loading_overlay.set_progress(
+                    self._preview_activity_progress
+                )
             for widget in (
                 self._preview_frame,
                 self._preview_scroll,
@@ -17122,6 +17481,7 @@ def launch_plot_settings_panel(
                 canvas_scroll.setParent(None)
                 canvas_scroll.deleteLater()
             if canvas is not None:
+                canvas.shutdown()
                 canvas.setParent(None)
                 canvas.deleteLater()
             if close_figure and figure is not None:
@@ -17183,6 +17543,22 @@ def launch_plot_settings_panel(
                 raise RuntimeError("Matplotlib Qt canvas is unavailable.")
             if self._preview_canvas_container is None or self._preview_canvas_layout is None:
                 raise RuntimeError("Preview canvas container is unavailable.")
+            if self._preview_canvas is not None and self._preview_canvas_scroll is not None:
+                previous = self._preview_figure
+                self._disconnect_preview_axis_callbacks()
+                self._preview_figure = figure
+                self._preview_canvas.replace_figure(figure)
+                if self._preview_toolbar is not None:
+                    self._preview_toolbar.update()
+                self._resize_preview_canvas_to_figure()
+                self._connect_preview_axis_callbacks(figure)
+                self._preview_canvas.draw_idle()
+                if close_previous and previous is not None and previous is not figure:
+                    import matplotlib.pyplot as plt
+
+                    previous.set_canvas(None)
+                    plt.close(previous)
+                return
             if close_previous:
                 self._cleanup_preview_canvas(close_figure=True)
             else:
@@ -17200,6 +17576,7 @@ def launch_plot_settings_panel(
                     old_canvas_scroll.setParent(None)
                     old_canvas_scroll.deleteLater()
                 if old_canvas is not None:
+                    old_canvas.shutdown()
                     old_canvas.setParent(None)
                     old_canvas.deleteLater()
             self._preview_figure = figure
@@ -17287,13 +17664,21 @@ def launch_plot_settings_panel(
                         self._emit_cancelled_preview(generation, image_path)
                         continue
                     try:
-                        with cancellation_scope(
-                            partial(self._preview_worker_job_cancelled, generation)
-                        ), progress_scope(partial(self._preview_progress_from_worker, generation)):
-                            self._run_preview_worker(
-                                generation=generation,
-                                settings=settings,
-                                image_path=image_path,
+                        with (
+                            session_messages.scope(),
+                            cancellation_scope(
+                                partial(self._preview_worker_job_cancelled, generation)
+                            ),
+                            progress_scope(partial(self._preview_progress_from_worker, generation)),
+                        ):
+                            render_coordinator.run(
+                                partial(
+                                    self._run_preview_worker,
+                                    generation=generation,
+                                    settings=settings,
+                                    image_path=image_path,
+                                ),
+                                cancelled=partial(self._preview_worker_job_cancelled, generation),
                             )
                     except ComputationCancelled:
                         self._emit_cancelled_preview(generation, image_path)
@@ -17378,9 +17763,20 @@ def launch_plot_settings_panel(
                         "message": message,
                         "render_state": render_state,
                     }
+                self._completed_preview_payloads[generation] = payload
+                if self._preview_worker_job_cancelled(generation):
+                    self._completed_preview_payloads.pop(generation, None)
+                    figure = payload.get("figure")
+                    if figure is not None:
+                        from matplotlib import pyplot as plt
+
+                        plt.close(figure)
+                    self._emit_cancelled_preview(generation, image_path)
+                    return
                 try:
                     self._preview_worker_bridge.finished.emit(generation, payload)
                 except RuntimeError:
+                    self._completed_preview_payloads.pop(generation, None)
                     figure = payload.get("figure")
                     if figure is not None:
                         from matplotlib import pyplot as plt
@@ -17433,7 +17829,21 @@ def launch_plot_settings_panel(
             self._set_preview_loading(True)
             if self._preview_status is not None:
                 self._preview_status.setText("Preview updating...")
-            self._preview_worker_queue.put((generation, deepcopy(settings), image_path))
+            self._active_preview_revisions = self._requested_state.revisions[:3]
+            size = (
+                self._preview_canvas_scroll.viewport().size()
+                if self._preview_canvas_scroll is not None
+                else None
+            )
+            request = {
+                **settings,
+                "_preview_viewport": {
+                    "width": max(1, size.width()) if size is not None else 800,
+                    "height": max(1, size.height()) if size is not None else 600,
+                    "device_pixel_ratio": self.devicePixelRatioF(),
+                },
+            }
+            self._preview_worker_queue.put((generation, request, image_path))
             return True
 
         def _preview_request_signature(
@@ -17442,12 +17852,7 @@ def launch_plot_settings_panel(
             *,
             interactive: bool,
         ) -> str:
-            return json.dumps(
-                {"interactive": bool(interactive), "settings": settings},
-                sort_keys=True,
-                separators=(",", ":"),
-                default=str,
-            )
+            return str(bool(interactive)) + ":" + self._signature(settings)
 
         def _queue_pending_preview(
             self,
@@ -17466,7 +17871,7 @@ def launch_plot_settings_panel(
                     interactive=pending_interactive,
                 ):
                     return
-            self._pending_preview_request = (deepcopy(settings), bool(interactive))
+            self._pending_preview_request = (settings, bool(interactive))
             if self._preview_status is not None:
                 self._preview_status.setText("Preview updating...")
             self._start_pending_preview_if_available()
@@ -17505,6 +17910,8 @@ def launch_plot_settings_panel(
                 self._preview_worker_job_cancelled(generation)
                 or self._pending_preview_request is not None
                 or self._preview_timer.isActive()
+                or getattr(self, "_active_preview_revisions", self._requested_state.revisions[:3])
+                != self._requested_state.revisions[:3]
             )
 
         def _handle_preview_worker_finished(self, generation: int, payload: object) -> None:
@@ -17512,6 +17919,7 @@ def launch_plot_settings_panel(
             image_path = payload_dict.get("image_path")
             figure = payload_dict.get("figure")
             if self._preview_worker_result_is_stale(generation):
+                self._completed_preview_payloads.pop(generation, None)
                 if figure is not None:
                     try:
                         import matplotlib.pyplot as plt
@@ -17527,6 +17935,19 @@ def launch_plot_settings_panel(
                 self._start_pending_preview_if_available()
                 return
 
+            self._completed_preview_payloads[generation] = payload_dict
+            self._apply_finished_preview(generation, payload_dict)
+
+        @defer_during_render
+        def _apply_finished_preview(self, generation: int, payload_dict: dict[str, Any]) -> None:
+            # A different tab may have held the render lock while this result
+            # waited. Recheck the revision before installing any artists.
+            if self._preview_worker_result_is_stale(generation):
+                self._handle_preview_worker_finished(generation, payload_dict)
+                return
+            self._completed_preview_payloads.pop(generation, None)
+            image_path = payload_dict.get("image_path")
+            figure = payload_dict.get("figure")
             try:
                 render_state = payload_dict.get("render_state")
                 if isinstance(render_state, dict) and render_state:
@@ -17555,7 +17976,10 @@ def launch_plot_settings_panel(
                     self._preview_pixmap = self._preview_display_pixmap(pixmap)
                     self._refresh_preview_pixmap()
                 self._preview_error = None
-                logging.getLogger("linak").debug("Studio preview completed seconds=%.6f", perf_counter() - self._preview_started_at)
+                logging.getLogger("linak").debug(
+                    "Studio preview completed seconds=%.6f",
+                    perf_counter() - self._preview_started_at,
+                )
                 if self._preview_status is not None:
                     self._preview_status.setText(
                         "Preview updated."
@@ -17717,9 +18141,13 @@ def launch_plot_settings_panel(
                 index = widget.findData(str(value).strip().lower())
             if index < 0:
                 lowered = value.strip().casefold()
+                coordinate = _DENSITY_X_MODE_BY_LABEL.get(lowered)
                 for candidate_index in range(widget.count()):
                     candidate = widget.itemText(candidate_index).strip().casefold()
-                    if candidate == lowered:
+                    if candidate == lowered or (
+                        coordinate is not None
+                        and _DENSITY_X_MODE_BY_LABEL.get(candidate) == coordinate
+                    ):
                         index = candidate_index
                         break
             if index < 0:
@@ -17903,8 +18331,13 @@ def launch_plot_settings_panel(
 
         @_batch_population
         def _populate(self, settings: dict[str, Any]) -> None:
+            from .layer_state import consolidate_layer_visibility
+
+            settings = consolidate_layer_visibility(settings, self._analysis_name)
             if self._analysis_name == "orientation":
-                self._orientation_heatmap_states = deepcopy(settings.get("orientation_heatmap_states") or {})
+                self._orientation_heatmap_states = deepcopy(
+                    settings.get("orientation_heatmap_states") or {}
+                )
             validate_current_plot_settings(settings)
             if self._analysis_name == "density":
                 raw_states = settings.get("density_view_states")
@@ -18237,7 +18670,31 @@ def launch_plot_settings_panel(
             self.grid_linewidth.setText(
                 str(settings.get("grid_linewidth") or defaults.grid_linewidth)
             )
-            self.grid_alpha.setText(str(settings.get("grid_alpha") or defaults.grid_alpha))
+            self.grid_alpha.setText(
+                str(
+                    defaults.grid_alpha
+                    if settings.get("grid_alpha") is None
+                    else settings["grid_alpha"]
+                )
+            )
+            if self._data_export_format is not None:
+                self._set_combo_value(
+                    self._data_export_format,
+                    str(settings.get("plot_data_format") or "auto").upper(),
+                )
+            if self._data_export_delimiter is not None:
+                self._set_combo_value(
+                    self._data_export_delimiter,
+                    str(settings.get("plot_data_delimiter") or "auto").title(),
+                )
+            if self._data_export_include_metadata is not None:
+                self._data_export_include_metadata.setChecked(
+                    bool(settings.get("plot_data_include_metadata", False))
+                )
+            if self._data_export_enabled_only is not None:
+                self._data_export_enabled_only.setChecked(
+                    settings.get("plot_data_enabled_only") is not False
+                )
             self.grid_color.setText(
                 _extract_dict_text(settings, key="grid_kwargs", nested_key="color")
             )
@@ -18339,6 +18796,24 @@ def launch_plot_settings_panel(
                         "x_mode": str(settings.get("x_mode") or "distance"),
                         "quantity": str(settings.get("quantity") or "mass"),
                     }
+                restored_mode = str(density_options.get("x_mode") or "distance")
+                restored_label = self._density_x_mode_display_label(
+                    restored_mode,
+                    axis=str(settings.get("axis") or ""),
+                )
+                available_tokens = {
+                    _DENSITY_X_MODE_BY_LABEL.get(
+                        self.density_x_mode.itemText(index).strip().lower()
+                    )
+                    for index in range(self.density_x_mode.count())
+                }
+                if (
+                    restored_mode in {"distance", "x", "y", "z"}
+                    and restored_mode not in available_tokens
+                ):
+                    # Keep saved selections visible even if a file's available
+                    # data has changed. Rendering reports unavailable data.
+                    self.density_x_mode.addItem(restored_label, restored_mode)
                 self._set_combo_value(
                     self.density_x_mode,
                     self._density_x_mode_display_label(
@@ -18387,11 +18862,6 @@ def launch_plot_settings_panel(
                         or "mass"
                     ),
                 )
-            if hasattr(self, "_density_species_checkboxes"):
-                self._apply_density_enabled_species_settings(
-                    settings.get("density_enabled_species")
-                )
-                self._sync_density_species_selection_for_view_type(record_snapshot=False)
             if hasattr(self, "coord_species_a"):
                 selected_pairs = settings.get("species_pairs")
                 self._coordination_loaded_species_pairs = deepcopy(selected_pairs)
@@ -18549,16 +19019,42 @@ def launch_plot_settings_panel(
                     self.orientation_component.blockSignals(False)
             if hasattr(self, "orientation_heatmap_kind"):
                 options = orientation_options if "orientation_options" in locals() else {}
-                kind = str(options.get("orientation_heatmap_kind") or settings.get("orientation_heatmap_kind") or
-                           ("spatial" if settings.get("orientation_heatmap_x_axis") or settings.get("orientation_heatmap_y_axis") or
-                            (settings_mapping is not None and any(key in settings_mapping.fixed_values for key in
-                             ("orientation_heatmap_x_axis", "orientation_heatmap_y_axis"))) else "distribution"))
+                kind = str(
+                    options.get("orientation_heatmap_kind")
+                    or settings.get("orientation_heatmap_kind")
+                    or (
+                        "spatial"
+                        if settings.get("orientation_heatmap_x_axis")
+                        or settings.get("orientation_heatmap_y_axis")
+                        or (
+                            settings_mapping is not None
+                            and any(
+                                key in settings_mapping.fixed_values
+                                for key in (
+                                    "orientation_heatmap_x_axis",
+                                    "orientation_heatmap_y_axis",
+                                )
+                            )
+                        )
+                        else "distribution"
+                    )
+                )
                 self.orientation_heatmap_kind.blockSignals(True)
-                self._set_combo_value(self.orientation_heatmap_kind, _ORIENTATION_HEATMAP_KIND_LABELS.get(kind, "Orientation distribution"))
+                self._set_combo_value(
+                    self.orientation_heatmap_kind,
+                    _ORIENTATION_HEATMAP_KIND_LABELS.get(kind, "Orientation distribution"),
+                )
                 self.orientation_heatmap_kind.blockSignals(False)
                 self._orientation_heatmap_active_kind = kind
-                quantity = str(options.get("orientation_heatmap_quantity") or settings.get("orientation_heatmap_quantity") or "average")
-                self._set_combo_value(self.orientation_heatmap_quantity, _ORIENTATION_SPATIAL_QUANTITY_LABELS.get(quantity, "Mean orientation"))
+                quantity = str(
+                    options.get("orientation_heatmap_quantity")
+                    or settings.get("orientation_heatmap_quantity")
+                    or "average"
+                )
+                self._set_combo_value(
+                    self.orientation_heatmap_quantity,
+                    _ORIENTATION_SPATIAL_QUANTITY_LABELS.get(quantity, "Mean orientation"),
+                )
             if hasattr(self, "orientation_angle"):
                 self._set_combo_value(
                     self.orientation_angle,
@@ -18582,12 +19078,28 @@ def launch_plot_settings_panel(
             if hasattr(self, "orientation_heatmap_x_axis"):
                 self._set_combo_value(
                     self.orientation_heatmap_x_axis,
-                    str((orientation_options.get("orientation_heatmap_x_axis") if "orientation_options" in locals() else None) or settings.get("orientation_heatmap_x_axis") or "x").capitalize(),
+                    str(
+                        (
+                            orientation_options.get("orientation_heatmap_x_axis")
+                            if "orientation_options" in locals()
+                            else None
+                        )
+                        or settings.get("orientation_heatmap_x_axis")
+                        or "x"
+                    ).capitalize(),
                 )
             if hasattr(self, "orientation_heatmap_y_axis"):
                 self._set_combo_value(
                     self.orientation_heatmap_y_axis,
-                    str((orientation_options.get("orientation_heatmap_y_axis") if "orientation_options" in locals() else None) or settings.get("orientation_heatmap_y_axis") or "y").capitalize(),
+                    str(
+                        (
+                            orientation_options.get("orientation_heatmap_y_axis")
+                            if "orientation_options" in locals()
+                            else None
+                        )
+                        or settings.get("orientation_heatmap_y_axis")
+                        or "y"
+                    ).capitalize(),
                 )
             if hasattr(self, "_orientation_filter_widgets"):
                 for axis_id, widgets in self._orientation_filter_widgets.items():
@@ -18726,8 +19238,6 @@ def launch_plot_settings_panel(
                 self._refresh_interface_view_control(interface_view)
                 if interface_view == "full":
                     axis_label = self._interface_surface_axis().upper()
-                    if hasattr(self, "density_x_mode"):
-                        self._set_combo_value(self.density_x_mode, axis_label)
                     if hasattr(self, "orientation_line_x_axis"):
                         if not hasattr(self, "_orientation_interface_relative_x_axis"):
                             self._orientation_interface_relative_x_axis = "Distance"
@@ -18869,6 +19379,16 @@ def launch_plot_settings_panel(
             fit_supported = bool(layer_caps.show_fit_editor)
             cumulative_supported = bool(layer_caps.show_cumulative_editor)
             heatmap_layer_mode = layer_caps.plot_family == "heatmap"
+            density_mask_mode = self._analysis_name == "density" and heatmap_layer_mode
+            density_colormap = (
+                density_mask_mode
+                and self._series_layer_role(self._series_active_index) == "background colormap"
+            )
+            if hasattr(self, "_series_color_row"):
+                self._set_form_row_visible(*self._series_color_row, not density_colormap)
+            if self._density_mask_editor is not None:
+                self._density_mask_editor.setVisible(density_mask_mode)
+            self._set_rows_visible(self._density_mask_line_rows, not density_mask_mode)
 
             for widget in self._title_detail_widgets:
                 widget.setVisible(title_enabled)
@@ -18949,7 +19469,9 @@ def launch_plot_settings_panel(
                 self._set_form_row_visible(
                     self._series_show_in_legend_row[0],
                     self._series_show_in_legend_row[1],
-                    layer_caps.show_visibility_label and not heatmap_layer_mode,
+                    layer_caps.show_visibility_label
+                    and (not heatmap_layer_mode or density_mask_mode)
+                    and not density_colormap,
                 )
             if self._series_show_raw_line_row is not None:
                 self._set_form_row_visible(
@@ -18982,8 +19504,12 @@ def launch_plot_settings_panel(
                 self._figure_lines_group.setVisible(figure_caps.show_lines)
             if self._figure_heatmap_group is not None:
                 self._figure_heatmap_group.setVisible(figure_caps.show_heatmap)
-            orientation_heatmap = self._analysis_name == "orientation" and self._is_orientation_heatmap_mode()
-            orientation_frequency_heatmap = orientation_heatmap and not self._orientation_spatial_mode()
+            orientation_heatmap = (
+                self._analysis_name == "orientation" and self._is_orientation_heatmap_mode()
+            )
+            orientation_frequency_heatmap = (
+                orientation_heatmap and not self._orientation_spatial_mode()
+            )
             if self._heatmap_value_group is not None:
                 self._heatmap_value_group.setVisible(orientation_frequency_heatmap)
             selected_heatmap_value_mode = "raw_counts"
@@ -19112,7 +19638,6 @@ def launch_plot_settings_panel(
                         )
                     )
             if self._analysis_name == "density":
-                self._sync_density_species_selection_for_view_type()
                 self._set_rows_visible(self._density_mapping_1d_rows, not density_heatmap_mode)
                 self._set_rows_visible(self._density_mapping_2d_rows, density_heatmap_mode)
                 for axis_id, row in self._density_filter_rows.items():
@@ -19250,7 +19775,12 @@ def launch_plot_settings_panel(
                     if widget is not None:
                         widget.setEnabled(spatial_mode)
                 if hasattr(self, "orientation_angle"):
-                    self.orientation_angle.setEnabled(not (spatial_mode and self._selected_orientation_heatmap_quantity() == "density"))
+                    self.orientation_angle.setEnabled(
+                        not (
+                            spatial_mode
+                            and self._selected_orientation_heatmap_quantity() == "density"
+                        )
+                    )
                     label = None
                     try:
                         parent_layout = self.orientation_angle.parentWidget().layout()
@@ -19721,7 +20251,325 @@ def launch_plot_settings_panel(
             self._update_data_export_summary()
             self._refresh_shell_state()
 
+        def _collect_layer_override(self, index: int) -> dict[str, Any]:
+            descriptor = self._series_descriptors_data[index]
+            series_id = str(descriptor.get("series_id") or f"series:{index}")
+            cache: dict[str, tuple[Any, dict[str, Any]]] | None = getattr(
+                self, "_layer_override_cache", None
+            )
+            if cache is None:
+                cache = {}
+                self._layer_override_cache = cache
+            token = (
+                tuple(
+                    getattr(self, name)[index]
+                    for name in self._series_state_attr_names()
+                    if name != "_series_descriptors_data"
+                ),
+                repr(descriptor),
+                repr(self._series_error_options_by_id.get(series_id)),
+                repr(self._density_heatmap_options_by_id.get(series_id)),
+                self._is_density_heatmap_mode(),
+            )
+            previous = cache.get(series_id)
+            if previous is not None and previous[0] == token:
+                return previous[1]
+            descriptor = self._series_descriptors_data[index]
+            series_id = str(descriptor.get("series_id") or f"series:{index}")
+            entry: dict[str, Any] = {}
+            label_override = self._series_label_overrides_data[index].strip()
+            if label_override:
+                entry["label_override"] = label_override
+            if self._series_enabled_data[index] is False:
+                entry["enabled"] = False
+            if self._series_show_in_legend_data[index] is False:
+                entry["show_in_legend"] = False
+            if (
+                index < len(self._series_show_raw_line_data)
+                and not self._series_show_raw_line_data[index]
+            ):
+                entry["show_raw_line"] = False
+            fit_type = (
+                self._series_fit_types_data[index].strip().lower()
+                if index < len(self._series_fit_types_data)
+                else "linear"
+            )
+            if fit_type not in _FIT_TYPES:
+                raise ValueError(f"Series {index + 1} fit type is invalid.")
+            fit_degree_value = None
+            if fit_type == "polynomial":
+                fit_degree_value = _optional_int(
+                    self._series_fit_degrees_data[index],
+                    field_name=f"Series {index + 1} polynomial degree",
+                )
+                if fit_degree_value is None or fit_degree_value < 1:
+                    raise ValueError(
+                        f"Series {index + 1} polynomial degree must be an integer >= 1."
+                    )
+            fit_x_min_value = _optional_float(
+                self._series_fit_x_mins_data[index],
+                field_name=f"Series {index + 1} fit x min",
+            )
+            fit_x_max_value = _optional_float(
+                self._series_fit_x_maxs_data[index],
+                field_name=f"Series {index + 1} fit x max",
+            )
+            fit_range_mode = (
+                "manual"
+                if fit_x_min_value is not None or fit_x_max_value is not None
+                else "visible"
+            )
+            fit_label_override_value = self._series_fit_label_overrides_data[index].strip() or None
+            fit_enabled_value = bool(self._series_fit_enabled_data[index])
+            fit_show_in_legend_value = bool(self._series_fit_show_in_legend_data[index])
+            fit_defaults = _fit_defaults_for_gui()
+            fit_config_payload = {
+                "fit_enabled": fit_enabled_value,
+                "fit_type": fit_type,
+                "fit_degree": fit_degree_value if fit_type == "polynomial" else None,
+                "fit_range_mode": fit_range_mode,
+                "fit_x_min": fit_x_min_value,
+                "fit_x_max": fit_x_max_value,
+                "fit_initial_guess": None,
+                "fit_bounds": None,
+                "fit_label_override": fit_label_override_value,
+                "fit_show_in_legend": fit_show_in_legend_value,
+            }
+            fit_color_out = self._series_fit_color_data[index].strip() or None
+            fit_alpha_out = self._series_fit_alpha_data[index].strip() or None
+            fit_line_width_out = self._series_fit_line_width_data[index].strip() or None
+            fit_line_style_out = self._series_fit_line_style_data[index].strip() or None
+            fit_config_payload["fit_color"] = fit_color_out
+            fit_config_payload["fit_alpha"] = fit_alpha_out
+            fit_config_payload["fit_line_width"] = fit_line_width_out
+            fit_config_payload["fit_line_style"] = fit_line_style_out
+            if fit_config_payload != {
+                "fit_enabled": fit_defaults["fit_enabled"],
+                "fit_type": fit_defaults["fit_type"],
+                "fit_degree": fit_defaults["fit_degree"],
+                "fit_range_mode": fit_defaults["fit_range_mode"],
+                "fit_x_min": fit_defaults["fit_x_min"],
+                "fit_x_max": fit_defaults["fit_x_max"],
+                "fit_initial_guess": fit_defaults["fit_initial_guess"],
+                "fit_bounds": fit_defaults["fit_bounds"],
+                "fit_label_override": fit_defaults["fit_label_override"],
+                "fit_show_in_legend": fit_defaults["fit_show_in_legend"],
+                "fit_color": fit_defaults["fit_color"],
+                "fit_alpha": fit_defaults["fit_alpha"],
+                "fit_line_width": fit_defaults["fit_line_width"],
+                "fit_line_style": fit_defaults["fit_line_style"],
+            }:
+                entry["fit"] = fit_config_payload
+            cumulative_enabled_value = bool(self._series_cumulative_enabled_data[index])
+            cumulative_label_override_value = (
+                self._series_cumulative_label_overrides_data[index].strip() or None
+            )
+            cumulative_show_in_legend_value = bool(
+                self._series_cumulative_show_in_legend_data[index]
+            )
+            cumulative_color_value = self._series_cumulative_color_data[index].strip() or None
+            cumulative_alpha_value = self._series_cumulative_alpha_data[index].strip() or None
+            cumulative_line_width_value = (
+                self._series_cumulative_line_width_data[index].strip() or None
+            )
+            cumulative_line_style_value = (
+                self._series_cumulative_line_style_data[index].strip() or None
+            )
+            cumulative_payload = {
+                "enabled": cumulative_enabled_value,
+                "label_override": cumulative_label_override_value,
+                "show_in_legend": cumulative_show_in_legend_value,
+                "color": cumulative_color_value,
+                "alpha": cumulative_alpha_value,
+                "line_width": cumulative_line_width_value,
+                "line_style": cumulative_line_style_value,
+            }
+            if cumulative_payload != _cumulative_defaults_for_gui():
+                entry["cumulative"] = cumulative_payload
+            integration_enabled_value = bool(self._series_integration_enabled_data[index])
+            integration_source_label = self._series_integration_source_data[index].strip()
+            integration_source_value = _INTEGRATION_SOURCE_BY_LABEL.get(
+                integration_source_label, "plotted"
+            )
+            integration_x_min_value = _optional_float(
+                self._series_integration_x_min_data[index],
+                field_name=f"Series {index + 1} integration x-min",
+            )
+            integration_x_max_value = _optional_float(
+                self._series_integration_x_max_data[index],
+                field_name=f"Series {index + 1} integration x-max",
+            )
+            if (
+                integration_x_min_value is not None
+                and integration_x_max_value is not None
+                and integration_x_min_value >= integration_x_max_value
+            ):
+                raise ValueError(
+                    f"Series {index + 1} integration x-min must be smaller than x-max."
+                )
+            integration_baseline_value = _optional_float(
+                self._series_integration_baseline_data[index],
+                field_name=f"Series {index + 1} integration baseline",
+            )
+            integration_alpha_value = _optional_float(
+                self._series_integration_alpha_data[index],
+                field_name=f"Series {index + 1} integration alpha",
+            )
+            if integration_alpha_value is not None and not 0.0 <= integration_alpha_value <= 1.0:
+                raise ValueError(f"Series {index + 1} integration alpha must be between 0 and 1.")
+            integration_color_value = (
+                _explicit_text(self._series_integration_color_data[index])
+                if self._series_integration_color_mode_data[index].strip().lower() == "custom"
+                else ""
+            )
+            integration_payload: dict[str, Any] = {
+                "enabled": integration_enabled_value,
+                "source": integration_source_value,
+                "x_min": integration_x_min_value,
+                "x_max": integration_x_max_value,
+                "baseline": (
+                    0.0 if integration_baseline_value is None else integration_baseline_value
+                ),
+                "color": integration_color_value or None,
+                "alpha": (0.25 if integration_alpha_value is None else integration_alpha_value),
+            }
+            integration_defaults = _integration_defaults_for_gui()
+            integration_default_payload = {
+                "enabled": integration_defaults["enabled"],
+                "source": integration_defaults["source"],
+                "x_min": integration_defaults["x_min"],
+                "x_max": integration_defaults["x_max"],
+                "baseline": integration_defaults["baseline"],
+                "color": integration_defaults["color"],
+                "alpha": integration_defaults["alpha"],
+            }
+            if integration_payload != integration_default_payload:
+                entry["integration"] = integration_payload
+            error_enabled_value = bool(self._series_error_enabled_data[index])
+            error_stat = self._resolved_error_stat_for_series(index)
+            error_style = self._series_error_styles_data[index].strip().lower()
+            if error_style not in _ERROR_STYLES:
+                error_style = "band"
+            error_color_value = self._series_error_colors_data[index].strip() or None
+            error_label_override_value = (
+                self._series_error_label_overrides_data[index].strip() or None
+            )
+            error_show_in_legend_value = bool(self._series_error_show_in_legend_data[index])
+            error_config_payload = {
+                "enabled": error_enabled_value,
+                "stat": error_stat,
+                "style": error_style,
+                "color": error_color_value,
+                "label_override": error_label_override_value,
+                "show_in_legend": error_show_in_legend_value,
+            }
+            error_config_payload.update(
+                self._series_error_options_by_id.get(str(descriptor.get("series_id")), {})
+            )
+            if error_config_payload != _error_defaults_for_gui():
+                entry["error"] = error_config_payload
+            alpha_token = self._series_alpha_data[index].strip()
+            if alpha_token:
+                try:
+                    entry["alpha"] = float(alpha_token)
+                except ValueError as exc:
+                    raise ValueError(f"Series {index + 1} alpha must be a float.") from exc
+            effective_color = self._effective_series_color(index).strip()
+            if effective_color:
+                entry["color"] = effective_color
+            width_token = self._series_line_widths_data[index].strip()
+            if width_token:
+                try:
+                    entry["line_width"] = float(width_token)
+                except ValueError as exc:
+                    raise ValueError(f"Series {index + 1} line width must be a float.") from exc
+            marker_token = self._series_markers_data[index].strip()
+            if marker_token:
+                entry["marker"] = marker_token
+            line_kwargs_token = self._series_line_kwargs_data[index].strip()
+            if line_kwargs_token:
+                entry["line_kwargs"] = _optional_json_dict(
+                    line_kwargs_token,
+                    field_name=f"Series {index + 1} line kwargs",
+                )
+            mode = self._series_normalization_modes_data[index].strip().lower()
+            target = _optional_float(
+                self._series_normalization_values_data[index], field_name="Normalization target"
+            )
+            reference = _optional_float(
+                self._series_normalization_x_refs_data[index], field_name="Normalization reference"
+            )
+            if mode not in _NORMALIZATION_MODES:
+                raise ValueError(f"Series {index + 1} normalization mode is invalid.")
+            if mode != "none":
+                if target is None or (mode == "value_at_x" and reference is None):
+                    raise ValueError(
+                        f"Series {index + 1} normalization requires a target and, for value_at_x, a reference."
+                    )
+                if reference is not None and mode != "value_at_x":
+                    raise ValueError("Normalization reference x is only valid for value_at_x.")
+                entry["normalization_mode"] = mode
+                entry["normalization_value"] = target
+                if reference is not None:
+                    entry["normalization_x_ref"] = reference
+            if self._is_density_heatmap_mode():
+                try:
+                    entry["heatmap"] = validate_density_mask_options(
+                        self._density_heatmap_options_by_id.get(series_id, {})
+                    )
+                except (ValueError, KeyError, TypeError) as error:
+                    raise ValueError(f"{self._effective_series_label(index)}: {error}") from error
+            if entry.get("alpha") is not None and not (
+                np.isfinite(entry["alpha"]) and 0 <= entry["alpha"] <= 1
+            ):
+                raise ValueError(
+                    f"Series {index + 1} opacity must be finite and between zero and one."
+                )
+            cache[series_id] = (token, entry)
+            return entry
+
+        def _collect_incremental_layer_settings(self) -> dict[str, Any]:
+            settings = self._requested_state.settings
+            index = self._series_active_index
+            if not settings or len(settings.get("series_descriptors") or []) != len(
+                self._series_descriptors_data
+            ):
+                previous = self._fast_layer_collect
+                self._fast_layer_collect = False
+                try:
+                    return self._collect_settings()
+                finally:
+                    self._fast_layer_collect = previous
+            if not 0 <= index < len(self._series_descriptors_data):
+                return settings
+            series_id = str(self._series_descriptor(index)["series_id"])
+            entry = self._collect_layer_override(index)
+            overrides = dict(settings.get("series_overrides") or {})
+            if overrides.get(series_id, {}) == entry:
+                return settings
+            overrides[series_id] = entry
+            updated = {**settings, "series_overrides": overrides}
+            labels = list(settings.get("series_labels") or [])
+            if index < len(labels):
+                labels[index] = self._effective_series_label(index)
+                updated["series_labels"] = labels
+            for kind in ("density", "position", "orientation"):
+                key = kind + "_view_states"
+                active = settings.get(kind + "_active_view_type")
+                if key in settings and active in settings[key]:
+                    states = dict(settings[key])
+                    states[active] = {
+                        **states[active],
+                        "series_overrides": overrides,
+                        "series_labels": labels,
+                    }
+                    updated[key] = states
+            self._requested_state.replace(updated)
+            return updated
+
         def _collect_settings(self) -> dict[str, Any]:
+            if self._fast_layer_collect:
+                return self._collect_incremental_layer_settings()
             self._persist_active_series_editor()
             self._persist_active_annotation_editor()
             self._validate_series_state_lengths()
@@ -19804,17 +20652,6 @@ def launch_plot_settings_panel(
             series_enabled_value: list[bool] | None = None
             if any(value is False for value in series_enabled):
                 series_enabled_value = series_enabled
-            density_enabled_species = None
-            if self._analysis_name == "density":
-                enabled_species = self._enabled_density_species()
-                if enabled_species is not None:
-                    density_enabled_species = sorted(enabled_species)
-            position_enabled_species = None
-            if self._analysis_name == "position":
-                enabled_species = self._enabled_position_species()
-                if enabled_species is not None:
-                    position_enabled_species = sorted(enabled_species)
-
             series_show_in_legend = [bool(value) for value in self._series_show_in_legend_data]
             series_show_in_legend_value: list[bool] | None = None
             if any(value is False for value in series_show_in_legend):
@@ -19989,240 +20826,9 @@ def launch_plot_settings_panel(
 
             series_overrides: dict[str, dict[str, Any]] = {}
             for index, descriptor in enumerate(self._series_descriptors_data):
-                series_id = str(descriptor.get("series_id") or f"series:{index}")
-                entry: dict[str, Any] = {}
-                label_override = self._series_label_overrides_data[index].strip()
-                if label_override:
-                    entry["label_override"] = label_override
-                if self._series_enabled_data[index] is False:
-                    entry["enabled"] = False
-                if self._series_show_in_legend_data[index] is False:
-                    entry["show_in_legend"] = False
-                if (
-                    index < len(self._series_show_raw_line_data)
-                    and not self._series_show_raw_line_data[index]
-                ):
-                    entry["show_raw_line"] = False
-                fit_type = (
-                    self._series_fit_types_data[index].strip().lower()
-                    if index < len(self._series_fit_types_data)
-                    else "linear"
-                )
-                if fit_type not in _FIT_TYPES:
-                    raise ValueError(f"Series {index + 1} fit type is invalid.")
-                fit_degree_value = None
-                if fit_type == "polynomial":
-                    fit_degree_value = _optional_int(
-                        self._series_fit_degrees_data[index],
-                        field_name=f"Series {index + 1} polynomial degree",
-                    )
-                    if fit_degree_value is None or fit_degree_value < 1:
-                        raise ValueError(
-                            f"Series {index + 1} polynomial degree must be an integer >= 1."
-                        )
-                fit_x_min_value = _optional_float(
-                    self._series_fit_x_mins_data[index],
-                    field_name=f"Series {index + 1} fit x min",
-                )
-                fit_x_max_value = _optional_float(
-                    self._series_fit_x_maxs_data[index],
-                    field_name=f"Series {index + 1} fit x max",
-                )
-                fit_range_mode = (
-                    "manual"
-                    if fit_x_min_value is not None or fit_x_max_value is not None
-                    else "visible"
-                )
-                fit_label_override_value = (
-                    self._series_fit_label_overrides_data[index].strip() or None
-                )
-                fit_enabled_value = bool(self._series_fit_enabled_data[index])
-                fit_show_in_legend_value = bool(self._series_fit_show_in_legend_data[index])
-                fit_defaults = _fit_defaults_for_gui()
-                fit_config_payload = {
-                    "fit_enabled": fit_enabled_value,
-                    "fit_type": fit_type,
-                    "fit_degree": fit_degree_value if fit_type == "polynomial" else None,
-                    "fit_range_mode": fit_range_mode,
-                    "fit_x_min": fit_x_min_value,
-                    "fit_x_max": fit_x_max_value,
-                    "fit_initial_guess": None,
-                    "fit_bounds": None,
-                    "fit_label_override": fit_label_override_value,
-                    "fit_show_in_legend": fit_show_in_legend_value,
-                }
-                fit_color_out = self._series_fit_color_data[index].strip() or None
-                fit_alpha_out = self._series_fit_alpha_data[index].strip() or None
-                fit_line_width_out = self._series_fit_line_width_data[index].strip() or None
-                fit_line_style_out = self._series_fit_line_style_data[index].strip() or None
-                fit_config_payload["fit_color"] = fit_color_out
-                fit_config_payload["fit_alpha"] = fit_alpha_out
-                fit_config_payload["fit_line_width"] = fit_line_width_out
-                fit_config_payload["fit_line_style"] = fit_line_style_out
-                if fit_config_payload != {
-                    "fit_enabled": fit_defaults["fit_enabled"],
-                    "fit_type": fit_defaults["fit_type"],
-                    "fit_degree": fit_defaults["fit_degree"],
-                    "fit_range_mode": fit_defaults["fit_range_mode"],
-                    "fit_x_min": fit_defaults["fit_x_min"],
-                    "fit_x_max": fit_defaults["fit_x_max"],
-                    "fit_initial_guess": fit_defaults["fit_initial_guess"],
-                    "fit_bounds": fit_defaults["fit_bounds"],
-                    "fit_label_override": fit_defaults["fit_label_override"],
-                    "fit_show_in_legend": fit_defaults["fit_show_in_legend"],
-                    "fit_color": fit_defaults["fit_color"],
-                    "fit_alpha": fit_defaults["fit_alpha"],
-                    "fit_line_width": fit_defaults["fit_line_width"],
-                    "fit_line_style": fit_defaults["fit_line_style"],
-                }:
-                    entry["fit"] = fit_config_payload
-                cumulative_enabled_value = bool(self._series_cumulative_enabled_data[index])
-                cumulative_label_override_value = (
-                    self._series_cumulative_label_overrides_data[index].strip() or None
-                )
-                cumulative_show_in_legend_value = bool(
-                    self._series_cumulative_show_in_legend_data[index]
-                )
-                cumulative_color_value = self._series_cumulative_color_data[index].strip() or None
-                cumulative_alpha_value = self._series_cumulative_alpha_data[index].strip() or None
-                cumulative_line_width_value = (
-                    self._series_cumulative_line_width_data[index].strip() or None
-                )
-                cumulative_line_style_value = (
-                    self._series_cumulative_line_style_data[index].strip() or None
-                )
-                cumulative_payload = {
-                    "enabled": cumulative_enabled_value,
-                    "label_override": cumulative_label_override_value,
-                    "show_in_legend": cumulative_show_in_legend_value,
-                    "color": cumulative_color_value,
-                    "alpha": cumulative_alpha_value,
-                    "line_width": cumulative_line_width_value,
-                    "line_style": cumulative_line_style_value,
-                }
-                if cumulative_payload != _cumulative_defaults_for_gui():
-                    entry["cumulative"] = cumulative_payload
-                integration_enabled_value = bool(self._series_integration_enabled_data[index])
-                integration_source_label = self._series_integration_source_data[index].strip()
-                integration_source_value = _INTEGRATION_SOURCE_BY_LABEL.get(
-                    integration_source_label, "plotted"
-                )
-                integration_x_min_value = _optional_float(
-                    self._series_integration_x_min_data[index],
-                    field_name=f"Series {index + 1} integration x-min",
-                )
-                integration_x_max_value = _optional_float(
-                    self._series_integration_x_max_data[index],
-                    field_name=f"Series {index + 1} integration x-max",
-                )
-                if (
-                    integration_x_min_value is not None
-                    and integration_x_max_value is not None
-                    and integration_x_min_value >= integration_x_max_value
-                ):
-                    raise ValueError(
-                        f"Series {index + 1} integration x-min must be smaller than x-max."
-                    )
-                integration_baseline_value = _optional_float(
-                    self._series_integration_baseline_data[index],
-                    field_name=f"Series {index + 1} integration baseline",
-                )
-                integration_alpha_value = _optional_float(
-                    self._series_integration_alpha_data[index],
-                    field_name=f"Series {index + 1} integration alpha",
-                )
-                if (
-                    integration_alpha_value is not None
-                    and not 0.0 <= integration_alpha_value <= 1.0
-                ):
-                    raise ValueError(
-                        f"Series {index + 1} integration alpha must be between 0 and 1."
-                    )
-                integration_color_value = (
-                    _explicit_text(self._series_integration_color_data[index])
-                    if self._series_integration_color_mode_data[index].strip().lower() == "custom"
-                    else ""
-                )
-                integration_payload: dict[str, Any] = {
-                    "enabled": integration_enabled_value,
-                    "source": integration_source_value,
-                    "x_min": integration_x_min_value,
-                    "x_max": integration_x_max_value,
-                    "baseline": (
-                        0.0 if integration_baseline_value is None else integration_baseline_value
-                    ),
-                    "color": integration_color_value or None,
-                    "alpha": (0.25 if integration_alpha_value is None else integration_alpha_value),
-                }
-                integration_defaults = _integration_defaults_for_gui()
-                integration_default_payload = {
-                    "enabled": integration_defaults["enabled"],
-                    "source": integration_defaults["source"],
-                    "x_min": integration_defaults["x_min"],
-                    "x_max": integration_defaults["x_max"],
-                    "baseline": integration_defaults["baseline"],
-                    "color": integration_defaults["color"],
-                    "alpha": integration_defaults["alpha"],
-                }
-                if integration_payload != integration_default_payload:
-                    entry["integration"] = integration_payload
-                error_enabled_value = bool(self._series_error_enabled_data[index])
-                error_stat = self._resolved_error_stat_for_series(index)
-                error_style = self._series_error_styles_data[index].strip().lower()
-                if error_style not in _ERROR_STYLES:
-                    error_style = "band"
-                error_color_value = self._series_error_colors_data[index].strip() or None
-                error_label_override_value = (
-                    self._series_error_label_overrides_data[index].strip() or None
-                )
-                error_show_in_legend_value = bool(self._series_error_show_in_legend_data[index])
-                error_config_payload = {
-                    "enabled": error_enabled_value,
-                    "stat": error_stat,
-                    "style": error_style,
-                    "color": error_color_value,
-                    "label_override": error_label_override_value,
-                    "show_in_legend": error_show_in_legend_value,
-                }
-                error_config_payload.update(
-                    self._series_error_options_by_id.get(str(descriptor.get("series_id")), {})
-                )
-                if error_config_payload != _error_defaults_for_gui():
-                    entry["error"] = error_config_payload
-                alpha_token = self._series_alpha_data[index].strip()
-                if alpha_token:
-                    try:
-                        entry["alpha"] = float(alpha_token)
-                    except ValueError as exc:
-                        raise ValueError(f"Series {index + 1} alpha must be a float.") from exc
-                effective_color = self._effective_series_color(index).strip()
-                if effective_color:
-                    entry["color"] = effective_color
-                width_token = self._series_line_widths_data[index].strip()
-                if width_token:
-                    try:
-                        entry["line_width"] = float(width_token)
-                    except ValueError as exc:
-                        raise ValueError(f"Series {index + 1} line width must be a float.") from exc
-                marker_token = self._series_markers_data[index].strip()
-                if marker_token:
-                    entry["marker"] = marker_token
-                line_kwargs_token = self._series_line_kwargs_data[index].strip()
-                if line_kwargs_token:
-                    entry["line_kwargs"] = _optional_json_dict(
-                        line_kwargs_token,
-                        field_name=f"Series {index + 1} line kwargs",
-                    )
-                mode = normalization_modes[index]
-                if mode != "none":
-                    entry["normalization_mode"] = mode
-                    if normalization_values[index] is not None:
-                        entry["normalization_value"] = normalization_values[index]
-                    if normalization_x_refs[index] is not None:
-                        entry["normalization_x_ref"] = normalization_x_refs[index]
+                entry = self._collect_layer_override(index)
                 if entry:
-                    series_overrides[series_id] = entry
-
+                    series_overrides[str(descriptor.get("series_id") or f"series:{index}")] = entry
             matplotlib_rc_value = _optional_json_dict(
                 self.matplotlib_rc_json.toPlainText(),
                 field_name="Matplotlib rcParams",
@@ -20300,6 +20906,8 @@ def launch_plot_settings_panel(
             marker_size = _optional_float(self.marker_size.text(), field_name="marker-size")
             marker_color = _explicit_text(self.marker_color.text())
             marker_type = self.marker_type.currentText().strip()
+            if marker_type == "auto":
+                marker_type = ""
             markers_on = self.markers_mode.currentText().strip().lower() != "off"
             if line_style:
                 line_kwargs_merged["linestyle"] = line_style
@@ -20579,8 +21187,6 @@ def launch_plot_settings_panel(
                     else None
                 ),
                 "series_descriptors": deepcopy(self._series_descriptors_data),
-                "density_enabled_species": density_enabled_species,
-                "position_enabled_species": position_enabled_species,
                 "series_overrides": series_overrides or None,
                 "series_enabled": None if series_overrides else series_enabled_value,
                 "series_show_in_legend": (
@@ -20816,7 +21422,9 @@ def launch_plot_settings_panel(
                 )
                 spatial_mode = orientation_heatmap_mode and self._orientation_spatial_mode()
                 settings["orientation_heatmap_kind"] = self._selected_orientation_heatmap_kind()
-                settings["orientation_heatmap_quantity"] = self._selected_orientation_heatmap_quantity() if spatial_mode else "average"
+                settings["orientation_heatmap_quantity"] = (
+                    self._selected_orientation_heatmap_quantity() if spatial_mode else "average"
+                )
                 settings["orientation_heatmap_states"] = deepcopy(self._orientation_heatmap_states)
                 if orientation_heatmap_mode:
                     settings["orientation_line_x_axis"] = (
@@ -20827,8 +21435,16 @@ def launch_plot_settings_panel(
                         if hasattr(self, "orientation_line_x_axis")
                         else "distance"
                     )
-                    settings["orientation_heatmap_x_axis"] = self.orientation_heatmap_x_axis.currentText().strip().lower() if spatial_mode else None
-                    settings["orientation_heatmap_y_axis"] = self.orientation_heatmap_y_axis.currentText().strip().lower() if spatial_mode else None
+                    settings["orientation_heatmap_x_axis"] = (
+                        self.orientation_heatmap_x_axis.currentText().strip().lower()
+                        if spatial_mode
+                        else None
+                    )
+                    settings["orientation_heatmap_y_axis"] = (
+                        self.orientation_heatmap_y_axis.currentText().strip().lower()
+                        if spatial_mode
+                        else None
+                    )
                 else:
                     if orientation_grid_line_enabled:
                         settings["orientation_line_x_axis"] = (
@@ -20845,7 +21461,9 @@ def launch_plot_settings_panel(
                     settings["orientation_heatmap_y_axis"] = None
                 if hasattr(self, "_orientation_filter_widgets"):
                     for axis_id, widgets in self._orientation_filter_widgets.items():
-                        if (orientation_grid_line_enabled or spatial_mode) and not (self._selected_interface_view() == "full" and axis_id == "distance"):
+                        if (orientation_grid_line_enabled or spatial_mode) and not (
+                            self._selected_interface_view() == "full" and axis_id == "distance"
+                        ):
                             lower_widget, upper_widget = widgets
                             lower_value = _optional_float(
                                 lower_widget.text(),
@@ -20974,6 +21592,7 @@ def launch_plot_settings_panel(
             settings = self._merge_position_view_state_into_settings(settings)
             settings = self._merge_orientation_view_state_into_settings(settings)
             validate_current_plot_settings(settings)
+            self._requested_state.replace(settings)
             return settings
 
         def _report_error(self, title_text: str, exc: Exception) -> None:
@@ -21009,6 +21628,16 @@ def launch_plot_settings_panel(
                 return
             self._set_axis_limit_fields_from_canvas(axes[0])
 
+        def _apply_export_state_to_synced_fields(self, render_state: dict[str, Any]) -> None:
+            if self._preview_canvas is not None and self._preview_figure is not None:
+                # Export artists belong to a detached, full-resolution figure.
+                # Keep both readback and subsequent edits on the attached preview.
+                self._sync_preview_tick_fields()
+                self._refresh_resolved_setting_placeholders()
+            else:
+                self._apply_preview_state_to_synced_fields(render_state)
+
+        @defer_during_render
         def _handle_save_figure(self) -> None:
             if on_save_figure is None:
                 self._status_label.setText("Save-figure action is not available.")
@@ -21016,26 +21645,32 @@ def launch_plot_settings_panel(
             try:
                 self._sync_preview_canvas_axis_limits_for_export()
                 settings = self._collect_settings()
-                output_path, _selected = QFileDialog.getSaveFileName(
-                    self,
-                    "Save Figure",
-                    self._figure_default_name,
-                    self._figure_save_filters,
-                )
+                if on_choose_export_path is not None:
+                    output_path = on_choose_export_path("figure", settings)
+                else:
+                    output_path, _selected = QFileDialog.getSaveFileName(
+                        self,
+                        "Save Figure",
+                        self._figure_default_name,
+                        self._figure_save_filters,
+                    )
                 if not output_path:
                     self._status_label.setText("Save figure canceled.")
                     return
                 self._save_current_profile_for_export(settings)
                 result = on_save_figure(settings, output_path)
+                if on_export_success is not None:
+                    on_export_success(output_path)
                 message = result[0] if isinstance(result, tuple) else result
                 render_state = result[1] if isinstance(result, tuple) and len(result) > 1 else None
                 if isinstance(render_state, dict) and render_state:
-                    self._apply_preview_state_to_synced_fields(render_state)
+                    self._apply_export_state_to_synced_fields(render_state)
                 self._status_label.setText(message)
                 self._refresh_shell_state()
             except Exception as exc:
                 self._report_error("Save figure failed", exc)
 
+        @defer_during_render
         def _handle_save_data(self) -> None:
             if on_save_data is None:
                 self._status_label.setText("Save-data action is not available.")
@@ -21055,22 +21690,27 @@ def launch_plot_settings_panel(
                 if requested_format in format_map:
                     selected_filter, suffix = format_map[requested_format]
                     data_default_name = str(Path(data_default_name).with_suffix(suffix))
-                output_path, _selected = QFileDialog.getSaveFileName(
-                    self,
-                    "Save Data",
-                    data_default_name,
-                    self._data_save_filters,
-                    selected_filter,
-                )
+                if on_choose_export_path is not None:
+                    output_path = on_choose_export_path("data", settings)
+                else:
+                    output_path, _selected = QFileDialog.getSaveFileName(
+                        self,
+                        "Save Data",
+                        data_default_name,
+                        self._data_save_filters,
+                        selected_filter,
+                    )
                 if not output_path:
                     self._status_label.setText("Save data canceled.")
                     return
                 self._save_current_profile_for_export(settings)
                 result = on_save_data(settings, output_path)
+                if on_export_success is not None:
+                    on_export_success(output_path)
                 message = result[0] if isinstance(result, tuple) else result
                 render_state = result[1] if isinstance(result, tuple) and len(result) > 1 else None
                 if isinstance(render_state, dict) and render_state:
-                    self._apply_preview_state_to_synced_fields(render_state)
+                    self._apply_export_state_to_synced_fields(render_state)
                 self._status_label.setText(message)
                 self._refresh_shell_state()
             except Exception as exc:
@@ -21110,7 +21750,7 @@ def launch_plot_settings_panel(
                 self,
                 "Import Plot Settings",
                 "",
-                "JSON files (*.json);;HDF5 files (*.h5 *.hdf5);;All files (*)",
+                "All files (*);;JSON files (*.json);;HDF5 files (*.h5 *.hdf5)",
             )
             if not path_str:
                 return
@@ -21210,6 +21850,7 @@ def launch_plot_settings_panel(
             for pane in (self._embedded_preview_pane, self._detached_preview_pane):
                 if pane is not None:
                     pane.loading_overlay.shutdown()
+            self._state_timer.stop()
             self._preview_timer.stop()
             self._preview_layout_timer.stop()
             self._preview_generation += 1
@@ -21217,6 +21858,13 @@ def launch_plot_settings_panel(
             self._active_preview_signature = None
             self._active_preview_image_path = None
             self._pending_preview_request = None
+            for payload in list(self._completed_preview_payloads.values()):
+                figure = payload.get("figure")
+                if figure is not None:
+                    from matplotlib import pyplot as plt
+
+                    plt.close(figure)
+            self._completed_preview_payloads.clear()
             self._preview_worker_stop.set()
             try:
                 self._preview_worker_queue.put_nowait(None)
@@ -21271,6 +21919,10 @@ def launch_plot_settings_panel(
                 self._schedule_preview_canvas_resize()
 
         def eventFilter(self, watched: Any, event: Any) -> bool:  # pragma: no cover - UI flow
+            # Child destruction can still dispatch queued events after disposal.
+            # None of the preview widgets may be accessed during that phase.
+            if self._closing:
+                return False
             if not self._session_ready:
                 return super().eventFilter(watched, event)
             if event.type() == QEvent.Type.Wheel and isinstance(watched, QWidget):
@@ -21366,83 +22018,59 @@ def launch_plot_settings_panel(
             self._resize_preview_canvas_to_figure()
             self._schedule_preview_canvas_resize()
 
+        def confirm_close(self) -> bool:
+            if self._closing or not self._session_ready:
+                return True
+            return self._confirm_context_change(action_label="closing this result")
+
+        def dispose(self) -> None:
+            if not self._closing:
+                self._cleanup_preview_artifacts()
+            session_messages.close()
+
         def closeEvent(self, event: Any) -> None:  # pragma: no cover - UI flow
-            if not self._session_ready:
-                self._cleanup_preview_artifacts()
-                event.accept()
-                return
-            try:
-                settings = self._collect_settings()
-                current_signature = self._signature(settings)
-            except Exception as exc:
-                decision = QMessageBox.question(
-                    self,
-                    "Invalid settings",
-                    "Current settings contain invalid values "
-                    f"({exc}). Close anyway without saving?",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.No,
-                )
-                if decision == QMessageBox.StandardButton.Yes:
-                    self._cleanup_preview_artifacts()
-                    event.accept()
-                else:
-                    event.ignore()
-                return
-
-            if self._saved_signature == current_signature:
-                self._cleanup_preview_artifacts()
-                event.accept()
-                return
-
-            box = QMessageBox(self)
-            box.setIcon(QMessageBox.Icon.Question)
-            box.setWindowTitle("Unsaved plot settings")
-            box.setText("Save settings before closing?")
-            box.setStandardButtons(
-                QMessageBox.StandardButton.Yes
-                | QMessageBox.StandardButton.No
-                | QMessageBox.StandardButton.Cancel
-            )
-            box.setDefaultButton(QMessageBox.StandardButton.Yes)
-            decision = box.exec()
-
-            if decision == QMessageBox.StandardButton.Cancel:
+            if embedded:
                 event.ignore()
-                return
-            if decision == QMessageBox.StandardButton.Yes:
-                try:
-                    message = on_save(self._current_profile_name, settings)
-                    self._status_label.setText(message)
-                    self._saved_signature = current_signature
-                except Exception as exc:
-                    self._report_error("Save failed", exc)
-                    event.ignore()
-                    return
-            self._cleanup_preview_artifacts()
-            event.accept()
+                self.close_requested.emit()
+            elif self.confirm_close():
+                self.dispose()
+                event.accept()
+            else:
+                event.ignore()
 
     app = QApplication.instance()
     if app is None:
-        app = QApplication([])
-
-    session_messages = SessionLog()
+        raise RuntimeError("Create a QApplication before constructing a plot editor.")
+    session_messages = SessionLog(scoped=embedded)
     session_messages.start()
-    window = None
     try:
-        window = _PlotSettingsWindow()
+        with session_messages.scope():
+            window = _PlotSettingsWindow()
+    except BaseException:
+        session_messages.close()
+        raise
+    window.destroyed.connect(lambda: session_messages.close())
+    return window
+
+
+def launch_plot_settings_panel(**parameters: Any) -> int:
+    """Run the Python plotting API, or attach its editor to an existing Studio."""
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    host = getattr(app, "_linak_studio_window", None)
+    if host is not None and not host._shutting_down:
+        host.add_panel(parameters)
+        return 0
+    window = create_plot_settings_panel(**parameters)
+    try:
         window.showMaximized()
-
-        # Ensure window is on a visible screen (guards against stale geometry).
-        if QApplication.screenAt(window.geometry().center()) is None:
-            primary = QApplication.primaryScreen()
-            if primary is not None:
-                avail = primary.availableGeometry()
-                window.move(avail.x() + 50, avail.y() + 50)
-
         app.exec()
         return 1 if window._startup_failed else 0
     finally:
-        session_messages.close()
-        if window is not None and not window._closing:
-            window._cleanup_preview_artifacts()
+        from shiboken6 import isValid
+
+        if isValid(window):
+            window.dispose()
+            window.hide()
+            window.deleteLater()

@@ -17,7 +17,7 @@ system itself defines a preferred in-plane direction.
 
 from __future__ import annotations
 
-from ..parallel import analysis_execution, batches, bounded_map, frame_batch_size, stage_workers, timed_stage
+from ..parallel import analysis_execution, batches, bounded_map, frame_batch_size, stage_workers
 from collections.abc import Sequence
 
 from ..cell_geometry import (
@@ -911,7 +911,10 @@ def _cartesian_grid_edges_for_orientation(
     cell_lengths: tuple[float, float, float] | None,
     include_full_geometry: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    if (include_full_geometry and all(_frame_has_usable_cell(frame, require_all_pbc=True) for frame in frames)) or (cell_lengths is not None and needs_general_geometry(frames)):
+    if (
+        include_full_geometry
+        and all(_frame_has_usable_cell(frame, require_all_pbc=True) for frame in frames)
+    ) or (cell_lengths is not None and needs_general_geometry(frames)):
         bounds = np.asarray([cartesian_bounds(frame.cell, frame_origin(frame)) for frame in frames])
         return tuple(
             _build_uniform_bin_edges(
@@ -1095,20 +1098,36 @@ def _build_orientation_sparse_grid(
     )
     from .density import _DensityValidationPlan
     from .orientation_spatial import build_density_accumulator
+
     _nx, ny, nz, nd = shape
-    density_accumulator, density_reason = build_density_accumulator(
-        geometry_frames, axis=surface_axis, coordinate_mode=coordinate_mode,
-        estimate=surface_estimate, reference=surface_reference,
-        edges=(x_edges, y_edges, z_edges, d_edges),
-    ) if geometry_frames is not None else (None, "")
+    density_accumulator, density_reason = (
+        build_density_accumulator(
+            geometry_frames,
+            axis=surface_axis,
+            coordinate_mode=coordinate_mode,
+            estimate=surface_estimate,
+            reference=surface_reference,
+            edges=(x_edges, y_edges, z_edges, d_edges),
+        )
+        if geometry_frames is not None
+        else (None, "")
+    )
     from .density_sparse import SparseReducer, row_dtype
     from .orientation_spatial import BOTTOM_MOMENT_CHANNELS
+
     moment_reducer = None
-    if density_accumulator is not None and surface_reference is not None and surface_reference.is_symmetric:
+    if (
+        density_accumulator is not None
+        and surface_reference is not None
+        and surface_reference.is_symmetric
+    ):
         moment_reducer = SparseReducer(density_accumulator.workspace, len(BOTTOM_MOMENT_CHANNELS))
     density_validation = _DensityValidationPlan(False, frozenset())
     from .density_sparse import SparseWorkspace
-    workspace = density_accumulator.workspace if density_accumulator is not None else SparseWorkspace()
+
+    workspace = (
+        density_accumulator.workspace if density_accumulator is not None else SparseWorkspace()
+    )
     all_reducer = SparseReducer(workspace, len(reducer_names))
 
     def prepare_bins(chunk):
@@ -1123,23 +1142,25 @@ def _build_orientation_sparse_grid(
             iz, mz = _bin_indices_and_mask(positions[:, 2], z_edges)
             idist, md = _bin_indices_and_mask(data.distances, d_edges)
             mask = mx & my & mz & md
-            flat = (((ix[mask] * ny + iy[mask]) * nz + iz[mask]) * nd + idist[mask]).astype(np.int64)
+            flat = (((ix[mask] * ny + iy[mask]) * nz + iz[mask]) * nd + idist[mask]).astype(
+                np.int64
+            )
             rows = np.zeros(len(flat), dtype=row_dtype(len(reducer_names)))
-            rows['bin'] = flat
-            values = rows['values']
-            values[:, 0] = 1.
+            rows["bin"] = flat
+            values = rows["values"]
+            values[:, 0] = 1.0
             sides = np.asarray(data.interface_side, dtype=np.int8)[mask]
             polar_valid = np.asarray(data.polar_valid, bool)[mask]
             az_valid = np.asarray(data.azimuthal_valid, bool)[mask]
-            polar = np.where(polar_valid, np.asarray(data.cos_polar, float)[mask], 0.)
-            azimuthal = np.where(az_valid, np.asarray(data.cos_azimuthal, float)[mask], 0.)
+            polar = np.where(polar_valid, np.asarray(data.cos_polar, float)[mask], 0.0)
+            azimuthal = np.where(az_valid, np.asarray(data.cos_azimuthal, float)[mask], 0.0)
             values[:, 1] = polar
-            values[:, 2] = np.where(polar_valid, np.asarray(data.cos_polar_lab, float)[mask], 0.)
+            values[:, 2] = np.where(polar_valid, np.asarray(data.cos_polar_lab, float)[mask], 0.0)
             values[:, 3] = polar_valid
             values[:, 4] = azimuthal
             values[:, 5] = az_valid
             for offset, side in ((6, 1), (11, -1)):
-                weight = np.where(sides == side, 1., np.where(sides == 0, .5, 0.))
+                weight = np.where(sides == side, 1.0, np.where(sides == 0, 0.5, 0.0))
                 values[:, offset] = weight
                 values[:, offset + 1] = polar * weight
                 values[:, offset + 2] = polar_valid * weight
@@ -1149,26 +1170,41 @@ def _build_orientation_sparse_grid(
         return output
 
     chunk_size = frame_batch_size(max((len(d.positions) for d in frame_data), default=1) * 256)
-    workers = stage_workers('orientation.bins', (len(frame_data) + chunk_size - 1) // chunk_size,
-                             bytes_per_task=max(8 * 1024 * 1024,
-                                 max((len(d.positions) for d in frame_data), default=0) * chunk_size * 256))
+    workers = stage_workers(
+        "orientation.bins",
+        (len(frame_data) + chunk_size - 1) // chunk_size,
+        bytes_per_task=max(
+            8 * 1024 * 1024,
+            max((len(d.positions) for d in frame_data), default=0) * chunk_size * 256,
+        ),
+    )
     with workspace:
-        for results in bounded_map(prepare_bins, batches(enumerate(frame_data), chunk_size), workers=workers, stage='orientation.bins'):
+        for results in bounded_map(
+            prepare_bins,
+            batches(enumerate(frame_data), chunk_size),
+            workers=workers,
+            stage="orientation.bins",
+        ):
             for frame_index, data, rows in results:
                 if density_accumulator is not None:
-                    density_accumulator.update(positions=data.positions, distance_values=data.distances,
-                        masses=np.zeros(len(data.positions)), frame_index=frame_index,
-                        validation_plan=density_validation, interface_side=data.interface_side)
+                    density_accumulator.update(
+                        positions=data.positions,
+                        distance_values=data.distances,
+                        masses=np.zeros(len(data.positions)),
+                        frame_index=frame_index,
+                        validation_plan=density_validation,
+                        interface_side=data.interface_side,
+                    )
                 if rows is None or not len(rows):
                     continue
                 all_reducer.add(rows)
                 if moment_reducer is not None:
                     assert density_accumulator is not None
                     moment_rows = np.zeros(len(rows), dtype=row_dtype(len(BOTTOM_MOMENT_CHANNELS)))
-                    moment_rows['group'] = density_accumulator.geometry_table[1][frame_index]
-                    moment_rows['bin'] = rows['bin']
-                    moment_rows['values'][:] = rows['values'][:, [12, 13, 14, 15]]
-                    moment_reducer.add(moment_rows[rows['values'][:, 11] > 0])
+                    moment_rows["group"] = density_accumulator.geometry_table[1][frame_index]
+                    moment_rows["bin"] = rows["bin"]
+                    moment_rows["values"][:] = rows["values"][:, [12, 13, 14, 15]]
+                    moment_reducer.add(moment_rows[rows["values"][:, 11] > 0])
         moment_data = None
         if moment_reducer is not None:
             assert density_accumulator is not None
@@ -1181,17 +1217,26 @@ def _build_orientation_sparse_grid(
         flat_indices = indices.astype(np.int64)
         channel_values = [value.copy() for value in channels]
         run.release()
-        density_geometry = (None if density_accumulator is None else
-                            density_accumulator.finalize(n_frames=len(frame_data)).geometry_groups)
+        density_geometry = (
+            None
+            if density_accumulator is None
+            else density_accumulator.finalize(n_frames=len(frame_data)).geometry_groups
+        )
         if moment_data is not None:
             assert density_geometry is not None
             bins, values, offsets = moment_data
             for group_id, group in enumerate(density_geometry):
-                start, stop = offsets[group_id:group_id + 2]
+                start, stop = offsets[group_id : group_id + 2]
                 for name, value in zip(BOTTOM_MOMENT_CHANNELS, values):
-                    group[name] = _align_sparse_values(group["flat_indices"], bins[start:stop], value[start:stop])
-    entity_sum, polar_sum, lab_polar_sum, polar_count, azimuthal_sum, azimuthal_count = channel_values[:6]
-    polar_indices = lab_polar_indices = polar_count_indices = azimuthal_indices = azimuthal_count_indices = flat_indices
+                    group[name] = _align_sparse_values(
+                        group["flat_indices"], bins[start:stop], value[start:stop]
+                    )
+    entity_sum, polar_sum, lab_polar_sum, polar_count, azimuthal_sum, azimuthal_count = (
+        channel_values[:6]
+    )
+    polar_indices = lab_polar_indices = polar_count_indices = azimuthal_indices = (
+        azimuthal_count_indices
+    ) = flat_indices
     top_side = tuple(channel_values[6:11])
     bottom_side = tuple(channel_values[11:16])
 
@@ -1265,7 +1310,7 @@ def compute_orientation_profile(
     oh_cutoff: float = H2O_OH_CUTOFF_A,
     oh_topology_backend: str = "auto",
     memory_budget_mib: float | None = None,
-    threads: int | None = 1,
+    threads: int | None = None,
 ) -> OrientationProfile:
     """Compute water-orientation profiles from a trajectory."""
     if not frames:
@@ -1354,11 +1399,15 @@ def compute_orientation_profile(
     reference_collector = InterfaceReferenceCollector(active_surface_reference, len(frames))
 
     chunk_size = frame_batch_size(len(frames[0]) * 256)
-    worker_count = stage_workers('orientation.frames', (len(frames) + chunk_size - 1) // chunk_size,
-                                 bytes_per_task=max(8 * 1024 * 1024, len(frames[0]) * chunk_size * 256),
-                                 serial_reason='nearest-surface provider is coordinated'
-                                 if active_surface_reference is not None
-                                 and active_surface_reference.distance_mode == 'nearest-atom' else None)
+    worker_count = stage_workers(
+        "orientation.frames",
+        (len(frames) + chunk_size - 1) // chunk_size,
+        bytes_per_task=max(8 * 1024 * 1024, len(frames[0]) * chunk_size * 256),
+        serial_reason="nearest-surface provider is coordinated"
+        if active_surface_reference is not None
+        and active_surface_reference.distance_mode == "nearest-atom"
+        else None,
+    )
     if worker_count > 1:
         # Any source topology cache creation/publication stays on the coordinator.
         topology_cache.select(frames[0], frame_index=0)
@@ -1376,28 +1425,39 @@ def compute_orientation_profile(
                 geom = geom._replace(
                     com_positions=wrapped_frame_positions(frame, geom.com_positions)
                 )
-            result.append((frame_idx, frame,
-                _build_orientation_frame_data(
-                    geom,
-                    axis_index=axis_index,
-                    surface_position=None
-                    if surface_per_frame is None
-                    else surface_per_frame[frame_idx],
-                    surface_reference=active_surface_reference,
-                    frame_index=frame_idx,
-                    ref_vec=ref_vec,
-                    in_plane_ref_vec=in_plane_ref_vec,
-                    oh_cutoff=oh_cutoff,
+            result.append(
+                (
+                    frame_idx,
+                    frame,
+                    _build_orientation_frame_data(
+                        geom,
+                        axis_index=axis_index,
+                        surface_position=None
+                        if surface_per_frame is None
+                        else surface_per_frame[frame_idx],
+                        surface_reference=active_surface_reference,
+                        frame_index=frame_idx,
+                        ref_vec=ref_vec,
+                        in_plane_ref_vec=in_plane_ref_vec,
+                        oh_cutoff=oh_cutoff,
+                    ),
                 )
-            ))
+            )
 
         return result
 
     with ProgressBar(desc="Computing orientation", total=len(frames), unit="frame") as progress:
-        for results in bounded_map(prepare_batch, batches(enumerate(frames), chunk_size), workers=worker_count, stage='orientation.frames'):
+        for results in bounded_map(
+            prepare_batch,
+            batches(enumerate(frames), chunk_size),
+            workers=worker_count,
+            stage="orientation.frames",
+        ):
             for frame_idx, frame, data in results:
                 reference_collector.observe(frame_idx, frame)
-                geometry_frames.append(Atoms(cell=frame.cell, pbc=frame.pbc, celldisp=frame.get_celldisp()))
+                geometry_frames.append(
+                    Atoms(cell=frame.cell, pbc=frame.pbc, celldisp=frame.get_celldisp())
+                )
                 if frame_idx == 0 or (n_molecules_per_frame == 0 and len(data.positions) > 0):
                     n_molecules_per_frame = len(data.positions)
                 frame_data.append(data)
@@ -1473,7 +1533,10 @@ def compute_orientation_profile(
         and active_surface_reference.resolved_layout == "symmetric"
     ):
         slab_volumes = bin_volumes_for_frames(
-            frames, dist_bin_edges, axis_index, shifts=surface_per_frame,
+            frames,
+            dist_bin_edges,
+            axis_index,
+            shifts=surface_per_frame,
         )
     variable_slab_volume = (
         slab_volumes is not None and slab_volumes.size > 1 and slab_volumes.ndim == 2
@@ -1490,8 +1553,11 @@ def compute_orientation_profile(
         distance_edges=dist_bin_edges,
         bin_width=bin_width,
         cell_lengths=cell_lengths,
-        geometry_frames=geometry_frames, surface_reference=active_surface_reference,
-        surface_estimate=surface_estimate, coordinate_mode=coordinate_mode, surface_axis=axis,
+        geometry_frames=geometry_frames,
+        surface_reference=active_surface_reference,
+        surface_estimate=surface_estimate,
+        coordinate_mode=coordinate_mode,
+        surface_axis=axis,
         buffer_limit_bytes=min(
             128 * 1024 * 1024,
             max(1024, resolve_resource_policy(memory_budget_mib).memory_budget_bytes // 4),
@@ -1658,8 +1724,12 @@ def compute_orientation_profile(
         heatmap_polar = 0.5 * (top_heatmap_polar + bottom_heatmap_polar)
         heatmap_azimuthal = 0.5 * (top_heatmap_azimuthal + bottom_heatmap_azimuthal)
     full_bin_edges = np.asarray(
-        _cartesian_grid_edges_for_orientation(frames=geometry_frames, frame_data=frame_data,
-            bin_width=bin_width, cell_lengths=cell_lengths)[axis_index],
+        _cartesian_grid_edges_for_orientation(
+            frames=geometry_frames,
+            frame_data=frame_data,
+            bin_width=bin_width,
+            cell_lengths=cell_lengths,
+        )[axis_index],
         dtype=float,
     )
     full_bin_centers = 0.5 * (full_bin_edges[:-1] + full_bin_edges[1:])
@@ -1826,12 +1896,19 @@ def _orientation_profile_hdf5_payload(
     }
     metadata_payload.update(alignment_metadata(profile.interface_reference))
     from .orientation_spatial import ALIGNMENT_VERSION, BOTTOM_MOMENT_CHANNELS
+
     groups = None if profile.sparse_grid is None else profile.sparse_grid.density_geometry_groups
     if groups and all(name in group for group in groups for name in BOTTOM_MOMENT_CHANNELS):
         assert profile.sparse_grid is not None
         metadata_payload["orientation_alignment_version"] = ALIGNMENT_VERSION
-        metadata_payload["orientation_spatial_grid_resolution_A"] = [float(edge[1] - edge[0])
-            for edge in (profile.sparse_grid.x_edges, profile.sparse_grid.y_edges, profile.sparse_grid.z_edges)]
+        metadata_payload["orientation_spatial_grid_resolution_A"] = [
+            float(edge[1] - edge[0])
+            for edge in (
+                profile.sparse_grid.x_edges,
+                profile.sparse_grid.y_edges,
+                profile.sparse_grid.z_edges,
+            )
+        ]
     if profile.sparse_grid is not None:
         metadata_payload["orientation_grid_kind"] = "orientation_grid_sparse"
         metadata_payload["orientation_grid_shape"] = [
@@ -1840,11 +1917,19 @@ def _orientation_profile_hdf5_payload(
     if profile.sparse_grid is not None:
         metadata_payload["orientation_spatial_axis_ranges_A"] = {
             axis: [float(edges[0]), float(edges[-1])]
-            for axis, edges in (("x", profile.sparse_grid.x_edges), ("y", profile.sparse_grid.y_edges),
-                                ("z", profile.sparse_grid.z_edges), ("distance", profile.sparse_grid.distance_edges))
+            for axis, edges in (
+                ("x", profile.sparse_grid.x_edges),
+                ("y", profile.sparse_grid.y_edges),
+                ("z", profile.sparse_grid.z_edges),
+                ("distance", profile.sparse_grid.distance_edges),
+            )
         }
-        metadata_payload["orientation_spatial_density_version"] = profile.sparse_grid.density_geometry_version
-        metadata_payload["orientation_spatial_density_reason"] = profile.sparse_grid.density_geometry_reason
+        metadata_payload["orientation_spatial_density_version"] = (
+            profile.sparse_grid.density_geometry_version
+        )
+        metadata_payload["orientation_spatial_density_reason"] = (
+            profile.sparse_grid.density_geometry_reason
+        )
     if profile.series_statistics:
         block_resolution = resolve_block_slices(int(profile.n_frames))
         block_lengths = None if block_resolution is None else block_resolution[1]
@@ -1974,10 +2059,13 @@ def _orientation_profile_hdf5_payload(
     from .orientation_spatial import density_geometry_datasets
 
     datasets.update(density_geometry_datasets(profile.sparse_grid))
-    return {"datasets": datasets, "metadata": metadata, "interface_reference": profile.interface_reference}
+    return {
+        "datasets": datasets,
+        "metadata": metadata,
+        "interface_reference": profile.interface_reference,
+    }
 
 
-@timed_stage("writing")
 def save_orientation_profile(
     profile: OrientationProfile,
     output: str | Path,
@@ -2294,7 +2382,9 @@ def _build_orientation_profile_from_hdf5(
         cell_lengths_angstrom=cell_lengths,
         series_statistics=series_statistics,
         sparse_grid=sparse_grid,
-        interface_reference=None if source_path is None else InterfaceReference.from_metadata(metadata, source_path),
+        interface_reference=None
+        if source_path is None
+        else InterfaceReference.from_metadata(metadata, source_path),
     )
 
 
@@ -2459,14 +2549,88 @@ def orientation_sparse_grid_to_line(
     angle: str = "polar",
     filters: Mapping[str, tuple[float | None, float | None] | None] | None = None,
     interface_alignments: Mapping[str, Any] | None = None,
+    capture_registration: dict[str, Any] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Derive a filtered 1D orientation line from a sparse orientation grid.
 
     Returns ``(x_edges, x_centers, y_values)``. Data ranges are selection filters, not
     axis-limit controls; excluded bins remain present with ``NaN`` values.
     """
-    from .orientation_spatial import aligned_orientation_profile
-    profile = aligned_orientation_profile(profile, (str(x_axis).strip().lower(),), filters, interface_alignments)
+    from .orientation_spatial import (
+        aligned_orientation_profile,
+        _direct_orientation_registration,
+        BOTTOM_MOMENT_CHANNELS,
+        ANGLE_CONVENTION,
+    )
+
+    normalized_x_axis = str(x_axis).strip().lower()
+    registration = _direct_orientation_registration(
+        profile, (normalized_x_axis,), filters, interface_alignments
+    )
+    if registration is not None:
+        from .interface_projection import project_registered_fields
+
+        grid = profile.sparse_grid
+        assert grid is not None
+        x_edges = getattr(registration, f"{normalized_x_axis}_bin_edges")
+        result = project_registered_fields(
+            registration,
+            (normalized_x_axis,),
+            (x_edges,),
+            filters or {},
+            extra_channels=BOTTOM_MOMENT_CHANNELS,
+            with_density=False,
+        )
+        angle = _normalize_angle_token(angle)
+        indices = _orientation_grid_axis_indices(grid)
+        mask, _ = _orientation_grid_filter_mask(grid, filters=filters, indices_by_axis=indices)
+        original_edges = _orientation_grid_edges(grid, normalized_x_axis)
+        centers = 0.5 * (original_edges[:-1] + original_edges[1:])
+        bins = np.clip(
+            np.searchsorted(x_edges, centers[indices[normalized_x_axis]], side="right") - 1,
+            0,
+            len(x_edges) - 2,
+        )
+        top_sum = np.bincount(
+            bins[mask],
+            weights=getattr(grid, f"top_cos_{angle}_sum")[mask],
+            minlength=len(x_edges) - 1,
+        )
+        top_count = np.bincount(
+            bins[mask],
+            weights=getattr(grid, f"top_count_{angle}_valid")[mask],
+            minlength=len(x_edges) - 1,
+        )
+        bottom_sum = result["channels"][f"bottom_cos_{angle}_sum"]
+        bottom_count = result["channels"][f"bottom_count_{angle}_valid"]
+        symmetric = (
+            profile.coordinate_mode == "distance"
+            and profile.surface_reference is not None
+            and profile.surface_reference.resolved_layout == "symmetric"
+        )
+        if symmetric:
+            valid_top, valid_bottom = top_count > 0, bottom_count > 0
+            numerator = np.divide(top_sum, top_count, out=np.zeros_like(top_sum), where=valid_top)
+            numerator += np.divide(
+                bottom_sum, bottom_count, out=np.zeros_like(bottom_sum), where=valid_bottom
+            )
+            denominator = valid_top.astype(float) + valid_bottom
+        elif profile.spatial_interface_view == "bottom":
+            numerator, denominator = bottom_sum, bottom_count
+        else:
+            numerator, denominator = top_sum + bottom_sum, top_count + bottom_count
+        values = np.divide(
+            numerator, denominator, out=np.full_like(numerator, np.nan), where=denominator > 0
+        )
+        if capture_registration is not None:
+            capture_registration[registration.interface_reference.reference_id] = {
+                **registration.interface_alignment_metadata,
+                "angle_convention": ANGLE_CONVENTION,
+            }
+        return x_edges, 0.5 * (x_edges[:-1] + x_edges[1:]), values
+    profile = aligned_orientation_profile(
+        profile, (normalized_x_axis,), filters, interface_alignments
+    )
     grid = profile.sparse_grid
     if grid is None:
         raise ValueError(
@@ -2508,9 +2672,17 @@ def orientation_sparse_grid_to_heatmap(
     """Derive a filtered 2D orientation heatmap from a sparse orientation grid."""
     from .orientation_spatial import spatial_orientation_map
 
-    result = spatial_orientation_map([profile], x_axis=x_axis, y_axis=y_axis, angle=angle,
-        quantity=quantity, filters=filters, x_bin_width=x_bin_width, y_bin_width=y_bin_width,
-        interface_alignments=interface_alignments)
+    result = spatial_orientation_map(
+        [profile],
+        x_axis=x_axis,
+        y_axis=y_axis,
+        angle=angle,
+        quantity=quantity,
+        filters=filters,
+        x_bin_width=x_bin_width,
+        y_bin_width=y_bin_width,
+        interface_alignments=interface_alignments,
+    )
     return result.x_edges, result.y_edges, result.values
 
 
@@ -2806,7 +2978,10 @@ def _orientation_profile_for_interface_view(
         surface_reference=(
             None
             if profile.surface_reference is None
-            else replace(profile.surface_reference, resolved_layout="single-top" if prefix == "top" else "single-bottom")
+            else replace(
+                profile.surface_reference,
+                resolved_layout="single-top" if prefix == "top" else "single-bottom",
+            )
         ),
         series_statistics=None
         if profile.series_statistics is None
@@ -2932,7 +3107,8 @@ def plot_orientation_profile(
         line_x_axis=orientation_line_x_axis,
         heatmap_x_axis=orientation_heatmap_x_axis,
         heatmap_y_axis=orientation_heatmap_y_axis,
-        heatmap_kind=orientation_heatmap_kind, heatmap_quantity=orientation_heatmap_quantity,
+        heatmap_kind=orientation_heatmap_kind,
+        heatmap_quantity=orientation_heatmap_quantity,
     )
     norm_component = _normalize_component_token(resolved_mapping.component)
     norm_angle = _normalize_angle_token(resolved_mapping.angle)
@@ -2943,15 +3119,24 @@ def plot_orientation_profile(
     )
 
     if resolved_mapping.is_heatmap:
-        heatmap_kind_value = orientation_heatmap_kind or resolved_mapping.renderer_options.get("orientation_heatmap_kind")
+        heatmap_kind_value = orientation_heatmap_kind or resolved_mapping.renderer_options.get(
+            "orientation_heatmap_kind"
+        )
         resolved_heatmap_kind = None if heatmap_kind_value is None else str(heatmap_kind_value)
-        resolved_heatmap_quantity = str(orientation_heatmap_quantity or resolved_mapping.renderer_options.get("orientation_heatmap_quantity") or "average")
-        heatmap_axes_are_explicit = resolved_heatmap_kind == "spatial" or (resolved_heatmap_kind != "distribution" and (
-            orientation_heatmap_x_axis is not None
-            or orientation_heatmap_y_axis is not None
-            or "orientation_heatmap_x_axis" in resolved_mapping.mapping.fixed_values
-            or "orientation_heatmap_y_axis" in resolved_mapping.mapping.fixed_values
-        ))
+        resolved_heatmap_quantity = str(
+            orientation_heatmap_quantity
+            or resolved_mapping.renderer_options.get("orientation_heatmap_quantity")
+            or "average"
+        )
+        heatmap_axes_are_explicit = resolved_heatmap_kind == "spatial" or (
+            resolved_heatmap_kind != "distribution"
+            and (
+                orientation_heatmap_x_axis is not None
+                or orientation_heatmap_y_axis is not None
+                or "orientation_heatmap_x_axis" in resolved_mapping.mapping.fixed_values
+                or "orientation_heatmap_y_axis" in resolved_mapping.mapping.fixed_values
+            )
+        )
         resolved_heatmap_x_axis = str(
             orientation_heatmap_x_axis
             or (
@@ -3081,17 +3266,19 @@ def plot_orientation_profile(
                 "Orientation 1D Line data ranges currently support Mean orientation only. "
                 "Choose Mean orientation or clear orientation data ranges."
             )
-        from .orientation_spatial import aligned_orientation_profile
-        profile = aligned_orientation_profile(profile, (grid_x_axis,), grid_filters, interface_alignments)
+        registration_records: dict[str, Any] = {}
         _x_edges, x, y = orientation_sparse_grid_to_line(
             profile,
             x_axis=grid_x_axis,
             angle=norm_angle,
             filters=grid_filters,
+            interface_alignments=interface_alignments,
+            capture_registration=registration_records,
         )
         x_label_default = _orientation_grid_axis_label(grid_x_axis)
         series_statistics = None
         grid_line_state = {
+            "interface_alignments": registration_records,
             "orientation_grid_line": True,
             "orientation_grid_x_axis": grid_x_axis,
             "orientation_grid_filters": dict(grid_filters),
@@ -3167,7 +3354,11 @@ def plot_orientation_profile(
     if capture_state is not None and grid_line_state is not None:
         capture_state.update(grid_line_state)
         from .orientation_spatial import alignment_records
-        capture_state["interface_alignments"] = alignment_records([profile])
+
+        capture_state["interface_alignments"] = {
+            **alignment_records([profile]),
+            **grid_line_state.get("interface_alignments", {}),
+        }
     return result
 
 
@@ -3402,9 +3593,17 @@ def plot_orientation_profiles(
     if not profiles:
         raise ValueError("At least one orientation profile is required.")
     from .orientation_spatial import enabled_source_mask
-    source_mask = enabled_source_mask(len(profiles), series_enabled=series_enabled, series_ids=series_ids,
-        render_series_descriptors=render_series_descriptors, series_overrides_by_id=series_overrides_by_id)
-    first_profile = next((profile for profile, enabled in zip(profiles, source_mask) if enabled), profiles[0])
+
+    source_mask = enabled_source_mask(
+        len(profiles),
+        series_enabled=series_enabled,
+        series_ids=series_ids,
+        render_series_descriptors=render_series_descriptors,
+        series_overrides_by_id=series_overrides_by_id,
+    )
+    first_profile = next(
+        (profile for profile, enabled in zip(profiles, source_mask) if enabled), profiles[0]
+    )
     resolved_mapping = resolve_orientation_plot_mapping(
         contract=data_contract,
         profile=first_profile,
@@ -3414,7 +3613,8 @@ def plot_orientation_profiles(
         line_x_axis=orientation_line_x_axis,
         heatmap_x_axis=orientation_heatmap_x_axis,
         heatmap_y_axis=orientation_heatmap_y_axis,
-        heatmap_kind=orientation_heatmap_kind, heatmap_quantity=orientation_heatmap_quantity,
+        heatmap_kind=orientation_heatmap_kind,
+        heatmap_quantity=orientation_heatmap_quantity,
     )
     norm_component = _normalize_component_token(resolved_mapping.component)
     norm_angle = _normalize_angle_token(resolved_mapping.angle)
@@ -3430,15 +3630,24 @@ def plot_orientation_profiles(
                 "interface_view='all' is only available for orientation line plots; "
                 "select full, folded, top, or bottom for heatmaps."
             )
-        heatmap_kind_value = orientation_heatmap_kind or resolved_mapping.renderer_options.get("orientation_heatmap_kind")
+        heatmap_kind_value = orientation_heatmap_kind or resolved_mapping.renderer_options.get(
+            "orientation_heatmap_kind"
+        )
         resolved_heatmap_kind = None if heatmap_kind_value is None else str(heatmap_kind_value)
-        resolved_heatmap_quantity = str(orientation_heatmap_quantity or resolved_mapping.renderer_options.get("orientation_heatmap_quantity") or "average")
-        heatmap_axes_are_explicit = resolved_heatmap_kind == "spatial" or (resolved_heatmap_kind != "distribution" and (
-            orientation_heatmap_x_axis is not None
-            or orientation_heatmap_y_axis is not None
-            or "orientation_heatmap_x_axis" in resolved_mapping.mapping.fixed_values
-            or "orientation_heatmap_y_axis" in resolved_mapping.mapping.fixed_values
-        ))
+        resolved_heatmap_quantity = str(
+            orientation_heatmap_quantity
+            or resolved_mapping.renderer_options.get("orientation_heatmap_quantity")
+            or "average"
+        )
+        heatmap_axes_are_explicit = resolved_heatmap_kind == "spatial" or (
+            resolved_heatmap_kind != "distribution"
+            and (
+                orientation_heatmap_x_axis is not None
+                or orientation_heatmap_y_axis is not None
+                or "orientation_heatmap_x_axis" in resolved_mapping.mapping.fixed_values
+                or "orientation_heatmap_y_axis" in resolved_mapping.mapping.fixed_values
+            )
+        )
         resolved_heatmap_x_axis = str(
             orientation_heatmap_x_axis
             or (
@@ -3458,10 +3667,13 @@ def plot_orientation_profiles(
             or "y"
         )
         spatial_requested = resolved_heatmap_kind == "spatial" or (
-            resolved_heatmap_kind != "distribution" and heatmap_axes_are_explicit)
+            resolved_heatmap_kind != "distribution" and heatmap_axes_are_explicit
+        )
         heatmap_profiles = profiles
         if spatial_requested:
-            heatmap_profiles = [profile for profile, enabled in zip(profiles, source_mask) if enabled]
+            heatmap_profiles = [
+                profile for profile, enabled in zip(profiles, source_mask) if enabled
+            ]
             if not heatmap_profiles:
                 raise ValueError("No orientation sources are enabled for the spatial map.")
         return _plot_orientation_heatmap(
@@ -3587,9 +3799,7 @@ def plot_orientation_profiles(
             "orientation_grid_x_axis": grid_x_axis,
             "orientation_grid_filters": dict(grid_filters),
         }
-    if use_grid_line:
-        from .orientation_spatial import aligned_orientation_profile
-        profiles = [aligned_orientation_profile(p, (grid_x_axis,), grid_filters, interface_alignments) for p in profiles]
+    registration_records: dict[str, Any] = {}
     for i, (profile, view_name) in enumerate(zip(profiles, profile_view_names)):
         if use_grid_line:
             _x_edges, x, y = orientation_sparse_grid_to_line(
@@ -3597,6 +3807,8 @@ def plot_orientation_profiles(
                 x_axis=grid_x_axis,
                 angle=norm_angle,
                 filters=grid_filters,
+                interface_alignments=interface_alignments,
+                capture_registration=registration_records,
             )
         else:
             x, y = _select_1d_data(profile, norm_component, norm_angle)
@@ -3679,7 +3891,11 @@ def plot_orientation_profiles(
     if capture_state is not None and grid_line_state is not None:
         capture_state.update(grid_line_state)
         from .orientation_spatial import alignment_records
-        capture_state["interface_alignments"] = alignment_records(profiles)
+
+        capture_state["interface_alignments"] = {
+            **alignment_records(profiles),
+            **registration_records,
+        }
     return result
 
 
@@ -4056,11 +4272,16 @@ def _plot_orientation_heatmap(
     )
     if orientation_heatmap_kind not in {None, "distribution", "spatial"}:
         raise ValueError("Orientation heatmap kind must be distribution or spatial.")
-    use_sparse_grid = orientation_heatmap_kind == "spatial" or (orientation_heatmap_kind != "distribution" and (
-        orientation_heatmap_x_axis is not None
-        or orientation_heatmap_y_axis is not None
-        or bool(grid_filters)
-    ))
+    preview_moments = None
+    preview_density = None
+    use_sparse_grid = orientation_heatmap_kind == "spatial" or (
+        orientation_heatmap_kind != "distribution"
+        and (
+            orientation_heatmap_x_axis is not None
+            or orientation_heatmap_y_axis is not None
+            or bool(grid_filters)
+        )
+    )
 
     if use_sparse_grid:
         if value_mode != "raw_counts":
@@ -4075,16 +4296,32 @@ def _plot_orientation_heatmap(
 
         from .orientation_spatial import spatial_orientation_map
 
-        spatial = spatial_orientation_map(profiles, x_axis=x_axis, y_axis=y_axis, angle=angle,
-            quantity=orientation_heatmap_quantity, filters=grid_filters,
-            x_bin_width=x_bin_width, y_bin_width=y_bin_width, interface_alignments=interface_alignments)
+        spatial = spatial_orientation_map(
+            profiles,
+            x_axis=x_axis,
+            y_axis=y_axis,
+            angle=angle,
+            quantity=orientation_heatmap_quantity,
+            filters=grid_filters,
+            x_bin_width=x_bin_width,
+            y_bin_width=y_bin_width,
+            interface_alignments=interface_alignments,
+        )
+        preview_moments = (
+            spatial.preview_moments if orientation_heatmap_quantity != "density" else None
+        )
+        preview_density = spatial.preview_density
         x_edges, y_edges, heatmap_plot = spatial.x_edges, spatial.y_edges, spatial.values
         default_title = f"H2O spatial {orientation_heatmap_quantity} ({angle})"
-        resolved_colorbar_label = heatmap_colorbar_label if heatmap_colorbar_label is not None else spatial.colorbar_label
+        resolved_colorbar_label = (
+            heatmap_colorbar_label if heatmap_colorbar_label is not None else spatial.colorbar_label
+        )
         return plot_heatmap_series(
             x_edges,
             y_edges,
             heatmap_plot,
+            preview_moments=preview_moments,
+            preview_density=preview_density,
             title=title or default_title,
             x_label=resolve_explicit_plot_text(
                 x_label,
@@ -4142,21 +4379,27 @@ def _plot_orientation_heatmap(
                 "orientation_spatial_normalization": {
                     "method": spatial.normalization,
                     "source_frames": [int(profile.n_frames) for profile in profiles],
-                    "source_geometry_counts": [len(profile.sparse_grid.density_geometry_groups or [])
-                                               for profile in profiles if profile.sparse_grid is not None],
-                    "geometry_versions": [profile.sparse_grid.density_geometry_version
-                                          for profile in profiles if profile.sparse_grid is not None],
+                    "source_geometry_counts": [
+                        len(profile.sparse_grid.density_geometry_groups or [])
+                        for profile in profiles
+                        if profile.sparse_grid is not None
+                    ],
+                    "geometry_versions": [
+                        profile.sparse_grid.density_geometry_version
+                        for profile in profiles
+                        if profile.sparse_grid is not None
+                    ],
                     "source_bins_merged_before_normalization": True,
                 },
                 "orientation_interface_view": profiles[0].spatial_interface_view,
                 "orientation_grid_x_axis": x_axis,
                 "orientation_grid_y_axis": y_axis,
                 "orientation_grid_filters": dict(grid_filters),
-                "heatmap_value_mode": "mean_orientation" if spatial.quantity == "average" else spatial.quantity,
+                "heatmap_value_mode": "mean_orientation"
+                if spatial.quantity == "average"
+                else spatial.quantity,
                 "heatmap_value_units": spatial.units,
-                "heatmap_value_summary": (
-                    spatial.normalization
-                ),
+                "heatmap_value_summary": (spatial.normalization),
                 "heatmap_value_pipeline": (
                     "Raw moments and geometry → filter/rebin → combine sources → derive quantity → color mapping"
                 ),

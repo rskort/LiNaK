@@ -1,13 +1,11 @@
-"""Project-workspace GUI support for LiNaK."""
+"""LiNaK Studio desktop application."""
 
 from __future__ import annotations
 
-__all__ = ("launch_project_workspace",)
+__all__ = ("launch_studio",)
 
 
-def launch_project_workspace(project_dir: str) -> None:
-    """Open the LiNaK project workspace GUI."""
+def launch_studio(**options) -> int:
+    from .application import launch_studio as launch
 
-    from .workspace import launch_project_workspace as _launch_project_workspace
-
-    _launch_project_workspace(project_dir)
+    return launch(**options)

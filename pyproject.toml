@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "LiNaK"
-version = "0.10.4"
+version = "0.10.5"
 description = "Lightweight molecular dynamics trajectory analysis toolkit."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -37,9 +37,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+desktop-build = [
+  "pyinstaller>=6.16,<7",
+  "pillow>=10",
+  "setuptools>=77.0.3",
+]
 dev = [
   "pytest>=7.0",
-  "ruff>=0.6.0",
+  "ruff>=0.17.6,<0.18",
   "mypy>=1.8.0,<2",
 ]
 
@@ -56,14 +61,17 @@ where = ["src"]
 "share/linak/assets" = ["assets/*.svg", "assets/*.png"]
 
 [tool.pytest.ini_options]
-addopts = "-ra"
+addopts = "-ra --basetemp=.tmp/pytest"
+cache_dir = ".tmp/pytest-cache"
 testpaths = ["tests"]
 
 [tool.ruff]
+cache-dir = ".tmp/ruff"
 line-length = 100
 target-version = "py39"
 src = ["src", "tests"]
 extend-exclude = [
+  ".tmp",
   "build",
   "src/LiNaK.egg-info",
   "pytest_runs*",
@@ -83,7 +91,8 @@ line-ending = "lf"
 
 [tool.mypy]
 python_version = "3.9"
-files = ["src/linak", "tests", "benchmarks"]
+files = ["src/linak", "tests"]
+cache_dir = ".tmp/mypy"
 explicit_package_bases = true
 check_untyped_defs = true
 disallow_incomplete_defs = false

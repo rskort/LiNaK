@@ -1,5 +1,7 @@
 """Standalone diagnostic figure for a persisted electrostatic reference."""
 
+from __future__ import annotations
+
 import json
 from pathlib import Path
 
@@ -80,7 +82,12 @@ def plot_potential_diagnostics(source: str | Path, output: str | Path) -> Path:
     if raw_profiles:
         profile_ax.legend(fontsize=8)
     has_time = all(r.time_fs is not None for r in records)
-    time = np.asarray([r.time_fs / 1000 if has_time else i + 1 for i, r in enumerate(records)])
+    time = np.asarray(
+        [
+            r.time_fs / 1000 if has_time and r.time_fs is not None else i + 1
+            for i, r in enumerate(records)
+        ]
+    )
     time_label = "Time (ps)" if has_time else "Snapshot index (input order)"
     raw = np.asarray([np.nan if r.window_mean_ev is None else r.window_mean_ev for r in records])
     accepted = np.asarray([r.reference_valid for r in records])

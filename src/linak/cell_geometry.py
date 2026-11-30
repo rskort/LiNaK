@@ -490,7 +490,7 @@ def intersection_volume(cell: Any, bounds: Any, origin: Any = None) -> float:
 
 def bin_volumes_for_frames(frames, edges, axis, *, shifts=None):
     """Exact per-frame volumes, reusing identical complete geometric inputs."""
-    cache = {}
+    cache: dict[tuple, np.ndarray] = {}
     result = []
     for index, frame in enumerate(frames):
         matrix = np.asarray(frame.cell, dtype=float)

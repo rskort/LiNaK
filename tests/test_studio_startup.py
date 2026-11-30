@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 from time import perf_counter
-from typing import Any
+from typing import Any, Callable
 
 import h5py
 import numpy as np
@@ -42,7 +42,7 @@ def _source(path, analysis):
         _write_potential_hdf5,
     )
 
-    writers = dict(
+    writers: dict[str, Callable[..., Any]] = dict(
         density=_write_density_hdf5,
         position=_write_position_hdf5,
         coordination=_write_coordination_hdf5,
@@ -91,30 +91,46 @@ def _poll_until_closed(app, inspect, *, timeout=20):
     """Return failures to pytest, rather than losing assertions in Qt callbacks."""
     from PySide6.QtCore import QTimer
 
-    errors = []
+    errors: list[BaseException] = []
     started = perf_counter()
     ticks = []
 
     def poll():
-        windows = [
-            w for w in app.topLevelWidgets() if hasattr(w, "_session_ready") and w.isVisible()
-        ]
-        if windows:
-            window = windows[0]
+        studio = getattr(app, "_linak_studio_window", None)
+        window = studio.current_panel() if studio is not None else None
+        if window is None:
+            window = next(
+                (
+                    w
+                    for w in app.topLevelWidgets()
+                    if hasattr(w, "_session_ready") and w.isVisible()
+                ),
+                None,
+            )
+        if perf_counter() - started > timeout:
+            errors.append(AssertionError("Studio startup timed out"))
+            if studio is not None:
+                for panel in list(studio.results):
+                    studio._remove_panel(panel)
+                studio.close()
+            elif window is not None:
+                window.dispose()
+                window.hide()
+            app.quit()
+            return
+        if window is not None and hasattr(window, "_session_ready") and window.isVisible():
             ticks.append(1)
             try:
-                if perf_counter() - started > timeout:
-                    raise AssertionError("Studio startup timed out")
                 if inspect(window):
                     if window._session_ready:
                         window._saved_signature = window._signature(window._collect_settings())
-                    window.close()
+                    window.window().close()
                     return
             except BaseException as error:
                 errors.append(error)
                 if window._session_ready:
                     window._saved_signature = window._signature(window._collect_settings())
-                window.close()
+                window.window().close()
                 return
         QTimer.singleShot(10, poll)
 
@@ -306,6 +322,149 @@ def test_saved_spatial_view_alignment_and_manual_title_survive_deferred_startup(
     assert cli.main(["--log-level", "ERROR", "plot", str(source), "--gui"]) == 0
     if errors:
         raise errors[0]
+
+
+@pytest.mark.parametrize("restored", [False, True], ids=["maximized", "user-resized"])
+def test_workspace_install_preserves_window_size_and_state(app, restored):
+    from linak.plot.plot_gui import launch_plot_settings_panel
+
+    release = threading.Event()
+    expected_geometry = None
+    ready_at = None
+
+    def load():
+        assert release.wait(5), "Startup window was not inspected"
+        return PlotGuiSession(
+            "Ready",
+            {"series_count": 0},
+            {"on_preview": lambda settings: {}, "on_save": lambda *args: ""},
+            {},
+        )
+
+    def inspect(window):
+        nonlocal expected_geometry, ready_at
+        if not release.is_set():
+            assert window.window().isMaximized()
+            if restored:
+                window.window().showNormal()
+                window.window().resize(1200, 900)
+                window.window().move(30, 40)
+                expected_geometry = window.window().geometry()
+            release.set()
+        if not window._session_ready:
+            return False
+        assert window.window().isMaximized() == (not restored)
+        if restored:
+            assert window.window().geometry() == expected_geometry
+        # Allow queued layout and window-state events to finish as well.
+        if ready_at is None:
+            ready_at = perf_counter()
+        return perf_counter() - ready_at > 0.15
+
+    errors, _ = _poll_until_closed(app, inspect)
+    result = launch_plot_settings_panel(
+        title="Loading",
+        initial_settings={},
+        on_preview=lambda settings: {},
+        on_save=lambda *args: "",
+        session_loader=load,
+    )
+    release.set()
+    if errors:
+        raise errors[0]
+    assert result == 0
+
+
+def test_preview_tracks_window_splitter_and_detached_window_resizes(app):
+    from matplotlib.figure import Figure
+    from linak.plot.plot_gui import launch_plot_settings_panel
+
+    def preview(settings):
+        figure = Figure(figsize=(8, 6))
+        figure.subplots().plot([0, 1], [0, 1])
+        return {"figure": figure}
+
+    def restore(window):
+        window.window().showNormal()
+        window.window().resize(1600, 1000)
+
+    def detach(window):
+        geometry = window.window().geometry()
+        window._handle_detach_preview()
+        assert window.window().geometry() == geometry
+
+    def dock(window):
+        geometry = window.window().geometry()
+        window._handle_dock_preview()
+        assert window.window().geometry() == geometry
+
+    actions = [
+        restore,
+        lambda window: window._splitter.setSizes([600, 1000]),
+        lambda window: window.window().resize(1100, 760),
+        lambda window: window.window().showMaximized(),
+        lambda window: window.window().showNormal(),
+        detach,
+        lambda window: window._detached_preview_window.window().resize(950, 700),
+        dock,
+    ]
+    stage = 0
+    changed_at = perf_counter()
+
+    def inspect(window):
+        nonlocal stage, changed_at
+        assert not window._startup_failed
+        if not window._session_ready or window._preview_canvas is None:
+            changed_at = perf_counter()
+            return False
+        assert window._preview_error is None
+        if perf_counter() - changed_at < 0.15 or window._preview_layout_timer.isActive():
+            return False
+        canvas = window._preview_canvas
+        scroll = window._preview_canvas_scroll
+        viewport = scroll.viewport()
+        assert canvas.width() / canvas.height() == pytest.approx(8 / 6, abs=0.01)
+        np.testing.assert_allclose(
+            window._preview_figure.bbox.size,
+            [
+                canvas.width() * canvas.device_pixel_ratio,
+                canvas.height() * canvas.device_pixel_ratio,
+            ],
+            atol=1,
+        )
+        # Fit when room is available; retain scroll access at the safe minimum DPI.
+        if viewport.width() >= 8 * 72 + 8 and viewport.height() >= 6 * 72 + 8:
+            assert canvas.width() <= viewport.width()
+            assert canvas.height() <= viewport.height()
+            assert scroll.horizontalScrollBar().maximum() == 0
+            assert scroll.verticalScrollBar().maximum() == 0
+        else:
+            assert scroll.horizontalScrollBar().maximum() == max(
+                0, canvas.width() - viewport.width()
+            )
+            assert scroll.verticalScrollBar().maximum() == max(
+                0, canvas.height() - viewport.height()
+            )
+        if stage in (0, 4):
+            assert window.window().isMaximized()
+        if stage == len(actions):
+            return True
+        actions[stage](window)
+        stage += 1
+        changed_at = perf_counter()
+        return False
+
+    errors, _ = _poll_until_closed(app, inspect)
+    result = launch_plot_settings_panel(
+        title="Resize preview",
+        initial_settings={"series_count": 0, "figsize": [8, 6]},
+        on_preview=lambda settings: {},
+        on_save=lambda *args: "",
+        on_preview_figure=preview,
+    )
+    if errors:
+        raise errors[0]
+    assert result == 0 and stage == len(actions)
 
 
 def test_cancelled_preparation_only_removes_its_owned_output(tmp_path):

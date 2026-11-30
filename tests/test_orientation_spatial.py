@@ -345,7 +345,7 @@ def test_python_spatial_maps_only_combine_enabled_sources():
 
     profile = _constant_orientation(_profile([_unbalanced_frame()]), 0.25)
     disabled = replace(profile, sparse_grid=None)
-    state = {}
+    state: dict[str, Any] = {}
     plot_orientation_profiles(
         [disabled, profile],
         show=False,
@@ -507,7 +507,7 @@ def test_spatial_source_overrides_and_copies_do_not_double_count():
         {"second": {"enabled": False}},
         {"first": {"enabled": False}, "second": {"enabled": False}},
     ):
-        state = {}
+        state: dict[str, Any] = {}
         plot_orientation_profiles(
             [first, second],
             series_ids=["first", "second"],

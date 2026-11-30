@@ -132,8 +132,6 @@ def _write_potential_summary_hdf5(
     write_potential_records(rows, path, append=False)
 
 
-
-
 @pytest.mark.parametrize("invalid", ["old_schema", "missing_schema", "missing_side", "unaligned"])
 def test_potential_current_schema_rejected_before_payload_read(tmp_path, monkeypatch, invalid):
     from linak.analysis.potential import load_potential_records, plan_potential_hdf5_output
@@ -164,12 +162,6 @@ def test_potential_current_schema_rejected_before_payload_read(tmp_path, monkeyp
     with pytest.raises(ValueError, match="Recompute this analysis"):
         plan_potential_hdf5_output(path)
     assert path.read_bytes() == original
-
-
-
-
-
-
 
 
 def test_load_potential_plot_profiles_sorts_rows_and_summarizes(tmp_path):
@@ -907,10 +899,6 @@ def test_compute_potential_shows_loading_progress_for_raw_inputs(tmp_path, monke
     assert loading_bar.updates == 2
 
 
-
-
-
-
 def test_compute_potential_strict_mode_returns_error_but_still_writes_hdf5(tmp_path):
     run_dir = tmp_path / "run_missing_fermi"
     cube = _write_potential_case(run_dir, fermi_au=None)
@@ -975,8 +963,15 @@ def test_compute_potential_persists_rows_before_post_compute_crash(tmp_path, mon
     assert len(rows) == 2
 
 
+def test_resolve_worker_count_selects_bounded_file_concurrency(monkeypatch):
+    from linak import runtime_resources
+    from linak.runtime_resources import MIB, ResourcePolicy
 
-
-def test_resolve_worker_count_defaults_auto_to_single_worker():
+    monkeypatch.setattr(runtime_resources, "detect_cpu_count", lambda: 48)
+    monkeypatch.setattr(
+        "linak.parallel.resolve_resource_policy",
+        lambda *_: ResourcePolicy(None, 1024 * MIB, "automatic"),
+    )
     assert _resolve_worker_count(None, 1) == 1
-    assert _resolve_worker_count(None, 5) == 1
+    assert _resolve_worker_count(None, 5) == 4
+    assert _resolve_worker_count(1, 5) == 1

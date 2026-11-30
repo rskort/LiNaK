@@ -162,6 +162,7 @@ def bootstrap_interval(
     def bin_weights(column):
         if weights is not None:
             return weights
+        assert data.lengths_per_bin is not None
         selected = np.flatnonzero(data.lengths_per_bin[:, column] > 0)
         result = np.zeros((repeats, blocks), dtype=int)
         if selected.size:
@@ -192,6 +193,7 @@ def bootstrap_interval(
                 data.estimator,
             )
     if data.estimator == "median":
+        assert data.median_samples is not None
         for column in range(bins):
             selected_weights = bin_weights(column)
             values = np.concatenate([data.median_samples[b][column] for b in range(blocks)])

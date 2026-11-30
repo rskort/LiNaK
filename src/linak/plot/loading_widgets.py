@@ -155,8 +155,8 @@ class PreviewLoadingOverlay(QWidget):
     """One delayed indicator over a retained plot; no text painted over text."""
 
     def __init__(self, target: QWidget):
-        super().__init__(target)
         self._target = target
+        super().__init__(target)
         self._active = False
         self.indicator = StudioActivityIndicator(self)
         layout = QVBoxLayout(self)
@@ -201,7 +201,7 @@ class PreviewLoadingOverlay(QWidget):
             self.raise_()
 
     def eventFilter(self, watched: QObject, event):
-        if watched is self._target:
+        if watched is getattr(self, "_target", None):
             if event.type() == QEvent.Type.Resize:
                 self.setGeometry(self._target.rect())
             elif event.type() == QEvent.Type.Hide:

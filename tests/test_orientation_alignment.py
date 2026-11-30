@@ -1,5 +1,7 @@
 """Registration moves orientation samples without changing their angle convention."""
 
+from typing import Any
+
 from copy import deepcopy
 from dataclasses import replace
 
@@ -198,7 +200,7 @@ def test_normal_profiles_and_distributions_are_unaffected():
     for options in ({}, {"component": "heatmap", "orientation_heatmap_kind": "distribution"}):
         states = []
         for settings in (None, _setting(profile)):
-            state = {}
+            state: dict[str, Any] = {}
             plot_orientation_profile(
                 profile, show=False, interface_alignments=settings, capture_state=state, **options
             )
@@ -352,7 +354,7 @@ def test_studio_alignment_apply_cancel_and_view_switches(tmp_path, monkeypatch, 
     save_orientation_profile(profile, path)
     headers = read_analysis_profile_headers_by_source(sources=[str(path)], analysis="orientation")
     references = [] if legacy else _interface_reference_options(headers, "orientation")
-    accepted = []
+    accepted: list[bool] = []
 
     class Dialog:
         DialogCode = QDialog.DialogCode

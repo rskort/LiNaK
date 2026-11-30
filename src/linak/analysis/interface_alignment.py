@@ -725,6 +725,7 @@ def alignment_for_reference(
         LOGGER.debug("Interface fit cache %s", "hit" if diagnostics is not None else "miss")
         if diagnostics is None:
             from ..plot.gui_session import report_progress
+
             report_progress("Checking interface alignment")
             started = perf_counter()
             diagnostics = evaluate_interface_alignment(reference, alignment)
