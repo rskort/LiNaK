@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "LiNaK"
-version = "0.10.5"
+version = "0.10.6"
 description = "Lightweight molecular dynamics trajectory analysis toolkit."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -37,6 +37,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+docs = [
+  "sphinx==9.1.1",
+  "myst-parser==5.2.0",
+  "pydata-sphinx-theme==0.24.0",
+]
 desktop-build = [
   "pyinstaller>=6.16,<7",
   "pillow>=10",
@@ -50,6 +55,11 @@ dev = [
 
 [project.scripts]
 linak = "linak.cli:main"
+
+[project.urls]
+Documentation = "https://rskort.github.io/LiNaK/"
+Source = "https://github.com/rskort/LiNaK"
+Issues = "https://github.com/rskort/LiNaK/issues"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

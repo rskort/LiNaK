@@ -1,5 +1,9 @@
 # Orientation
 
+For a complete workflow see the [manual](manual/workflows.md#orientation-water-alignment).
+The definitions below use cosine observables; the section on mathematical
+estimators derives their statistics and distribution normalizations explicitly.
+
 ## Symmetric Cells
 
 The top outward normal is `+axis` and the bottom outward normal is `-axis`.
@@ -234,11 +238,11 @@ These are density-weighted orientation-bias profiles. They are not pure
 orientation observables.
 
 If a usable periodic cell is available, LiNaK stores a volumetric molecular
-density using the slab volume:
-
-- `axis_length = ||cell[axis_index]||`
-- `cross_section = |det(cell)| / axis_length`
-- `bin_volume = cross_section * bin_width`
+density using the actual physical bin volume. The simple expression
+`bin_volume = cross_section * bin_width` applies to complete Cartesian-prism
+slabs. General Cartesian bins use full-cell intersections, including tilted
+geometry and partially covered boundaries. A cell-vector length is not a general
+Cartesian slab height. See [spatial mathematics](methods/spatial-operations.md).
 
 If the cell varies across frames, LiNaK averages per-frame volume-normalized
 histograms. If no usable cell is available, it falls back to a linear molecular
@@ -403,3 +407,69 @@ surface datasets and metadata described in
 - [Water Detection And Water Geometry](water-detection.md)
 - [Surface Estimation](surface-estimation.md)
 - [HDF5 Data Model And Metadata Conventions](hdf5-data-model.md)
+
+## Mathematical estimators and probability densities
+
+Let $\mathbf v_1,\mathbf v_2$ be MIC O–H vectors. The polar descriptor is
+
+```{math}
+:label: orientation-polar
+\mathbf b=\frac{\mathbf v_1/\|\mathbf v_1\|+\mathbf v_2/\|\mathbf v_2\|}
+{\|\mathbf v_1/\|\mathbf v_1\|+\mathbf v_2/\|\mathbf v_2\|\|},\qquad
+c_p=\mathbf b\cdot\mathbf e_{\rm ref}.
+```
+
+The azimuthal descriptor projects $\mathbf n=\mathbf v_1\times\mathbf v_2$
+onto the plane normal to $\mathbf e_{\rm ref}$ and takes the cosine against
+the selected in-plane Cartesian direction. Degenerate bonds, bisectors, or
+projected normals are excluded from that descriptor's valid count.
+
+For bin $k$, define $S_k=\sum_{t,i\in k}^{\rm valid}c_{it}$ and valid
+population $Q_k$. The mean is $\overline c_k=S_k/Q_k$, unavailable for $Q_k=0$.
+The water count includes geometrically detected waters independently of whether
+each angular descriptor is valid. Density-weighted orientation is the product
+of the reported mean and the reported water density, not a dipole moment density
+with an inferred molecular dipole magnitude.
+
+With two interfaces, side means and densities are folded separately:
+
+```{math}
+:label: orientation-folded
+\overline c_f=\tfrac12(\overline c_++\overline c_-),\quad
+\rho_f=\tfrac12(\rho_++\rho_-),\quad
+(c\rho)_f=\overline c_f\rho_f.
+```
+
+This differs from $\tfrac12(\overline c_+\rho_++\overline c_-\rho_-)$ and
+from pooling valid populations across the two sides. With side means 1 and -1,
+the folded mean is zero even if one side has more valid molecules. Polar signs
+are adjusted to the defined outward interface convention before folding.
+
+For distance/cosine histogram counts $H_{k\ell}$ and bin widths
+$\Delta d_k,\Delta c_\ell$, displayed frequency modes are
+
+```{math}
+:label: orientation-distributions
+p(d_k,c_\ell)=\frac{H_{k\ell}}{\sum_{ab}H_{ab}\,\Delta d_k\Delta c_\ell},\qquad
+p(c_\ell\mid d_k)=\frac{H_{k\ell}}{\sum_b H_{kb}\,\Delta c_\ell}.
+```
+
+The first integrates over the whole selected map to one; each occupied row of
+the second integrates over cosine to one. Empty rows stay undefined.
+Bulk-relative enrichment divides the conditional density by the pooled
+reference-region cosine density; it is unavailable where that reference has
+zero support. Automatic density-plateau selection is an operational rule, not
+proof of bulk liquid or electrostatic equivalence.
+
+For isotropic bisectors, solid-angle measure gives
+$d\Omega=2\pi\,d(\cos\theta)$, so the polar cosine distribution is uniform
+on $[-1,1]$ with density $1/2$. Uniform polar angle is not isotropic.
+A zero mean alone also occurs for equal up/down populations. The azimuthal
+cosine is a different projected descriptor and should not be assigned the same
+uniform-cosine reference by analogy.
+
+See [worked examples](examples/index.md), [molecular geometry](methods/molecular-geometry.md),
+[spatial moments](methods/spatial-operations.md), and
+[uncertainty](methods/statistics.md). Implementation:
+[orientation](../src/linak/analysis/orientation.py) and
+[spatial maps](../src/linak/analysis/orientation_spatial.py).

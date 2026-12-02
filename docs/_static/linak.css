@@ -1,0 +1,9 @@
+:root {
+  --pst-color-primary: #007f87;
+  --pst-color-secondary: #4a6572;
+}
+html[data-theme="dark"] { --pst-color-primary: #68d3d5; }
+.bd-main .bd-content .bd-article-container { max-width: 56rem; }
+.build-revision { font-size: .82rem; }
+.math { overflow-x: auto; }
+table { font-variant-numeric: tabular-nums; }

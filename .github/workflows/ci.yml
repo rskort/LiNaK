@@ -35,7 +35,7 @@ jobs:
         run: python dev.py ruff format --check .
 
       - name: Type check
-        run: python dev.py mypy src tests
+        run: python dev.py mypy src tests packaging/docs.py docs/conf.py docs/examples/worked_examples.py
 
       - name: Tests
         env:

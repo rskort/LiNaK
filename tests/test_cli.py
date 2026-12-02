@@ -615,9 +615,17 @@ def test_apply_convert_help_lists_hdf5_output(tmp_path, capsys):
     assert "--target-file-type" in out
 
 
-def test_apply_convert_dry_run_reports_default_output(tmp_path, capsys):
+def test_apply_convert_dry_run_reports_default_output(tmp_path, capsys, monkeypatch):
     trajectory = tmp_path / "traj.xyz"
     _write_xyz(trajectory)
+    plan: list[str] = []
+    original = cli_mod._log_dry_run_plan
+
+    def record_plan(title, lines):
+        plan.extend(lines)
+        original(title, lines)
+
+    monkeypatch.setattr(cli_mod, "_log_dry_run_plan", record_plan)
 
     rc = main(
         [
@@ -632,8 +640,10 @@ def test_apply_convert_dry_run_reports_default_output(tmp_path, capsys):
 
     assert rc == 0
     captured = capsys.readouterr()
-    assert "LiNaK_outputs" in captured.err
-    assert "traj.traj.h5" in captured.err
+    assert "Dry-run plan" in captured.err
+    # Long Windows workspace paths can wrap through a folder or filename.
+    # Check the resolved plan rather than terminal-width-dependent line breaks.
+    assert f"output path: {tmp_path / 'LiNaK_outputs' / 'traj.traj.h5'}" in plan
 
 
 def test_apply_convert_dry_run_reports_explicit_target_file_type(tmp_path, capsys):

@@ -70,6 +70,16 @@ def main() -> None:
             "dev.py",
             "setup.cfg",
             "docs/README.md",
+            "docs/index.md",
+            "docs/manual/index.md",
+            "docs/methods/index.md",
+            "docs/reference/index.md",
+            "docs/conf.py",
+            "docs/coverage.json",
+            "docs/_static/linak.css",
+            "docs/_theme/revision.html",
+            "docs/examples/worked_examples.py",
+            "packaging/docs.py",
             "tests/__init__.py",
             "tests/support/density_fixtures.py",
             "tests/fixtures/density_reference_baseline.json",
@@ -78,6 +88,8 @@ def main() -> None:
         for name in names:
             assert not {".tmp", "__pycache__", "benchmarks"}.intersection(name.split("/")), name
             assert not name.endswith(".pyc"), name
+            assert not name.endswith("searchindex.js"), name
+            assert "/docs/_build/" not in name, name
         assert not any("msd" in n.lower() for n in names)
 
     install_dir = args.install_dir.resolve(strict=True)

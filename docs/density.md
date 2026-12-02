@@ -195,15 +195,13 @@ LiNaK chooses between two normalization modes.
 
 ### Volumetric Mode
 
-If every frame has a usable periodic cell along the chosen axis, LiNaK computes
-the cross-sectional area perpendicular to that axis and multiplies it by the
-bin width to obtain a slab volume.
-
-For the selected axis vector `a_axis`, LiNaK uses:
-
-- `axis_length = ||a_axis||`
-- `cross_section = cell_volume / axis_length`
-- `V_slab^(t) = cross_section^(t) * bin_width`
+If every frame has usable periodic geometry, the normalization uses the physical
+volume intersecting each Cartesian bin in that frame. A complete slab of a
+Cartesian prism has `V_slab^(t) = cross_section^(t) * bin_width`. For tilted
+geometry coupled to the selected Cartesian axis, LiNaK uses full-cell/bin
+intersections; `cell_volume / ||a_axis||` is not a general Cartesian area formula.
+Boundary bins can be only partially covered. See
+[volume geometry](methods/spatial-operations.md).
 
 Mass density is then:
 
@@ -364,3 +362,43 @@ offset.
 - [Surface Estimation](surface-estimation.md)
 - [Water Detection And Water Geometry](water-detection.md)
 - [HDF5 Data Model And Metadata Conventions](hdf5-data-model.md)
+
+## Derivation, units, and a numerical check
+
+Integrating the microscopic mass field over bin $B_k$ gives
+$M_{kt}=\sum_{i\in B_k}m_i$. Dividing by the bin's physical intersection volume
+$v_{kt}$ and averaging valid frames gives
+
+```{math}
+:label: density-mass-formal
+\rho_{m,k}=1.66053906660\,\left\langle\frac{M_{kt}\ [\mathrm{amu}]}{v_{kt}\ [\mathrm{Å^3}]}\right\rangle_t
+\quad[\mathrm{g\,cm^{-3}}].
+```
+
+The factor follows from amu-to-grams and Å³-to-cm³. Number density in entities/nm³
+is $1000\langle N_{kt}/v_{kt}\rangle_t$. A 100 Å³ bin containing two O atoms
+of nominal mass 16 amu has approximately 0.53137 g/cm³ and 20 atoms/nm³.
+A water COM contributes one molecule and the entire molecule's mass, not one
+oxygen atom's mass.
+
+For frames with one particle in volumes 100 and 200 Å³, the equal-frame mean
+is 0.0075 particles/Å³, whereas dividing total counts by total volumes gives
+0.0066667 particles/Å³. This is why variable geometry must be normalized before
+the corresponding frame averaging. See [estimators](methods/conventions.md).
+
+Without volume geometry, linear profiles divide by bin width instead. In
+nearest-atom mode, the observable is explicitly a coordinate distribution with
+mass in amu/Å rather than a volumetric density. These modes must not be relabeled
+to compare magnitudes on the same axis.
+
+For symmetric layouts, derive each side with its own normalization and form
+the equal-interface mean. Raw sparse contributions support later filtering and
+projection; a colored grid is not a sufficient replacement for those moments.
+Uncertainty uses frame/block information, not Poisson errors from treating all
+particles as independent. See [worked examples](examples/index.md),
+[spatial mathematics](methods/spatial-operations.md), and
+[statistical methods](methods/statistics.md).
+
+Implementation: [density](../src/linak/analysis/density.py),
+[sparse accumulators](../src/linak/analysis/density_sparse.py), and
+[bin geometry](../src/linak/cell_geometry.py).

@@ -189,7 +189,7 @@ single-point calculation. Multiple snapshots sharing one output and multi-step
 MD outputs require an explicit map; reusing the output's last Fermi value for
 all snapshots is forbidden.
 
-```csv
+```text
 source,fermi_ev
 frame_00000000/Pt-v_hartree-1_0.cube,3.25
 frame_00000050/Pt-v_hartree-1_0.cube,3.31
@@ -244,3 +244,72 @@ linak plot reference.potential.h5 --no-gui --output potential.png
 No time smoothing, acceptance-based recentering, or forced plateau enters the
 computed potential. Window sensitivity and rejected snapshots remain part of the
 scientific record, rather than being concealed by a smoother trajectory.
+
+## Mathematical construction of the reference
+
+For a uniform cube grid, the Cartesian-Z planar electron-energy profile is
+
+```{math}
+:label: potential-planar
+\overline V_k=\frac{1}{N_xN_y}\sum_{i,j}V_{ijk}.
+```
+
+The field values are converted from Hartree to eV once. Cube coordinate units
+are a separate conversion. This XY average assumes the supported slab geometry;
+it is not an arbitrary oblique plane integration.
+
+Let the contiguous solvent gap of snapshot $t$ start at $s_t$ and have length
+$L_t$, with lateral area $A_t$. An automatic plan bins water COMs on
+$u=(z-s_t)/L_t$ and constructs $\rho_{kt}=N_{kt}/(A_tL_t\Delta u)$.
+A normalized discrete Gaussian with physical bandwidth $\sigma$ is applied
+to this **structural density**. Its bin-space width is
+$\sigma/(L_t\Delta u)$, with support truncated at approximately four widths;
+the zero-padded convolution is averaged across snapshots. Thresholding this
+ensemble density must yield exactly one connected support interval.
+
+If its fractional bounds are $u_0,u_1$, requested padding $p$ gives snapshot
+window bounds $a_t=s_t+u_0L_t+p$ and $b_t=s_t+u_1L_t-p$.
+Thus fractional structural support follows the gap, while physical padding
+remains $p$ Å in each snapshot. A manual Cartesian window follows neither
+slab translation nor gap deformation.
+
+Within the selected unwrapped interval $[a,b]$, linearly interpolate only the
+two boundaries and retain all interior original slices. If these augmented
+coordinates are $z_j$, trapezoidal node weights are
+
+```{math}
+:label: potential-weights
+q_0=\frac{z_1-z_0}{2(b-a)},\quad
+q_j=\frac{z_{j+1}-z_{j-1}}{2(b-a)},\quad
+q_{n-1}=\frac{z_{n-1}-z_{n-2}}{2(b-a)}.
+```
+
+They sum to one. Boundary interpolation weights are redistributed to their
+original cube nodes for persistence. The candidate mean and spatial diagnostics
+on augmented values $v_j$ are
+
+```{math}
+:label: potential-statistics
+\mu=\sum_jq_jv_j,\quad
+\sigma_V=\sqrt{\sum_jq_j(v_j-\mu)^2},\quad
+g=\frac{\sum_jq_j(z_j-\overline z)(v_j-\mu)}
+{\sum_jq_j(z_j-\overline z)^2},\quad
+\overline z=\sum_jq_jz_j.
+```
+
+The range is $\max v_j-\min v_j$. These diagnostics use the implemented
+trapezoidal sampling of the values; they are not an analytic variance of a
+continuously interpolated squared field. Spatial variation is distinct from
+temporal uncertainty of the trajectory mean. Sensitivity evaluates declared
+window shifts/width changes without selecting whichever yields a preferred
+potential.
+
+Finally, $U_{\rm cSHE}=\mu-E_F-c$ uses the subtractive calibration $c$.
+For a constant accepted water profile of 2.0 eV, matching $E_F=1.0$ eV, and
+$c=0.65$ eV, the result is 0.35 V numerically for one electron. Adding 4 eV
+to both $\mu$ and $E_F$ leaves 0.35 unchanged. Changing only one gauge does not.
+See [worked examples](examples/index.md) and
+[statistical interpretation](methods/statistics.md).
+
+Implementation: [potential processing](../src/linak/analysis/potential.py),
+[reference planning and quadrature](../src/linak/analysis/potential_reference.py).

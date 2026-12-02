@@ -573,3 +573,86 @@ count, and geometry source.
 - [Coordination](coordination.md)
 - [Orientation](orientation.md)
 - [HDF5 Data Model And Metadata Conventions](hdf5-data-model.md)
+
+## Explicit score equations
+
+These are operational heuristic scores, not calibrated posterior probabilities
+that a plane is physically correct. Let $[x]_0^1=\min(1,\max(0,x))$.
+For a valid surface value $s_t$, find the nearest valid predecessor and successor.
+With tolerance $J$, the temporal score is
+
+```{math}
+q_t=\left[1-\frac{\max_{u\in\mathrm{neighbors}(t)}|s_t-s_u|}{J}\right]_0^1.
+```
+
+If neither neighbor exists its value is 0.5. Gaps do not become independent
+observations: the neighbor search crosses missing runs to the next valid value.
+
+For layered mode define gap threshold $g_0$, largest gap $g$, selected layer
+size $n$, minimum size $n_0$, spread $\sigma_t$, and spread limit $S$.
+The confidence components give
+
+```{math}
+c_t^{\rm layered}=0.35\frac{\min(1.5,\max(0,g/g_0))}{1.5}
++0.25[n/n_0]_0^1+0.20[1-\sigma_t/S]_0^1+0.20q_t.
+```
+
+Tracked fills multiply this by 0.75. Threshold denominators are protected by
+small numerical floors in code; candidate rejection precedes these scores.
+
+For rough mode, with source quality $a=1$ for direct low-mobility references
+and $a=0.6$ for quantile references,
+
+```{math}
+c_t^{\rm rough}=0.35[1-\sigma_t/S]_0^1+0.20q_t+0.25a+0.20p,
+```
+
+where $p=[1-d/E]_0^1$ penalizes a reference depth $d$ below the exposed envelope
+of depth $E$; the default is 1 where no such penalty is recorded.
+
+The global composite score combines valid fraction $f_v$, median valid-frame
+confidence $c_m$, temporal smoothness $q_s$, and median spread quality $q_\sigma$:
+
+```{math}
+Q=0.35f_v+0.35c_m+0.15q_s+0.15q_\sigma,\quad
+q_s=[1-\operatorname{median}|\Delta s_{\rm valid}|/J]_0^1.
+```
+
+Median finite spread relative to its limit defines $q_\sigma$. Special empty
+and single-value cases follow the source. Automatic mode compares its candidate
+estimates and validity constraints; a high smoothness score alone cannot make
+a buried reference physically appropriate.
+
+## Surface coordinates and nearest atoms
+
+Plane distances use scalar Cartesian-axis reference positions and a consistent
+periodic slab representation. Nearest-atom distance minimizes a full 3D periodic
+distance to all eligible substrate atoms. The latter is not $|z-s_t|$, does not
+require selecting only an exposed layer, and does not provide a planar shell
+volume. See [geometry](methods/geometry.md),
+[nearest-atom distances](nearest_surface_distances.md), and
+[spatial normalization](methods/spatial-operations.md).
+
+Implementation: [surface estimation and layout](../src/linak/analysis/surface.py).
+
+## Persistent water-contact classification
+
+For supported periodic slab geometry, layout classification uses complete
+substrate envelopes, including fixed atoms independently of plane-measurement
+exclusions. The largest circular substrate gap defines a contiguous slab and
+the intervening solvent arc. Water COMs within
+$b=\min(6\,\mathrm{Å},L_{\rm solvent}/2)$ of each envelope count as contact;
+ties contribute one half to each side.
+
+If the per-frame contact populations are $n_{+,t}$ and $n_{-,t}$, define
+
+```{math}
+n_{\min,t}=\max\!\left(1,\left\lceil0.10(n_{+,t}+n_{-,t})\right\rceil\right),\qquad
+f_\pm=\frac1T\sum_t\mathbf1[n_{\pm,t}\geq n_{\min,t}].
+```
+
+A side is persistently populated at $f_\pm\geq0.90$. Two populated sides
+support a symmetric-contact layout; one supports the corresponding single
+interface, subject to geometry/reference validity and explicit user requests.
+This detects contact, not atomically equivalent terminations. Water far away
+on one side of an arbitrary cell cut is not automatically interface contact.

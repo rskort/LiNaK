@@ -315,3 +315,50 @@ Metadata includes:
 - [RDF](rdf.md)
 - [Surface Estimation](surface-estimation.md)
 - [HDF5 Data Model And Metadata Conventions](hdf5-data-model.md)
+
+## Mathematical relation to RDF and smoothing
+
+For eligible center-neighbor pairs, continuous coordination is
+
+```{math}
+:label: coordination-sum
+\mathrm{CN}_i(t)=\sum_j\chi_{ij,t}\,w(r_{ij,t}),\qquad
+r_{ij,t}=\|\operatorname{MIC}(\mathbf R_{jt}-\mathbf R_{it})\|.
+```
+
+The taper above has $w(r_c)=1/2$ for a nonzero width. For example, with
+$r_c=3$ Å and width 1 Å, distances 2, 3, 4 Å contribute 1, 0.5, 0, giving
+CN = 1.5. The hard-cutoff limit counts neighbors at $r\leq r_c$.
+Molecular centers and shared-member exclusions follow the
+[entity rules](methods/molecular-geometry.md).
+
+For a homogeneous isotropic reference with number density $\rho_B$,
+
+```{math}
+:label: coordination-rdf-relation
+\langle\mathrm{CN}\rangle=4\pi\rho_B\int_0^\infty
+r^2g_{AB}(r)w(r)\,dr.
+```
+
+This relation requires matching pair definitions, exclusions, density, and
+sampling weights. A whole-cell interfacial RDF does not justify replacing the
+actual local neighbor count by a bulk radial integral. Direct LiNaK coordination
+uses MIC neighbor distances, not integration of a displayed RDF.
+
+RDF-derived cutoffs use a discrete Gaussian convolution
+$\widetilde g_k=\sum_n K_n g_{k-n}$ with
+$K_n\propto\exp[-n^2/(2\sigma_{\rm bins}^2)]$ normalized to unit sum.
+After selecting the first valid post-peak minimum, a local quadratic
+$ar^2+br+c$ refines its vertex to $-b/(2a)$ within the fit window.
+The implementation validates peak/minimum ordering and range instead of treating
+an endpoint as a reliable shell boundary. The smoothing and sampled frames
+are part of cutoff provenance; they do not smooth the resulting coordination
+trajectory in time.
+
+Distance-bin ensemble summaries use their valid tracked centers/frames;
+uncertainty is based on temporal observations. Dense and neighbor-list execution
+paths implement the same requested cutoff/taper observable, subject to numerical
+tolerances. See [RDF](rdf.md), [statistics](methods/statistics.md), and
+[worked examples](examples/index.md).
+
+Implementation: [coordination and cutoff resolution](../src/linak/analysis/coordination.py).

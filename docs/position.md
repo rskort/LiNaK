@@ -233,3 +233,42 @@ compatible position HDF5 sources together.
 
 - [Surface Estimation](surface-estimation.md)
 - [HDF5 Data Model And Metadata Conventions](hdf5-data-model.md)
+
+## Mathematical coordinate definitions
+
+The output matrices have one row per retained frame and one column per tracked
+identity. Cartesian components are selected from the appropriate periodic
+representatives. A trusted positive-side scalar plane gives
+$d_{it}=x_{it}-s_t$; a negative-side outward convention reverses the signed
+normal direction. Periodic layout logic determines the canonical slab/fluid
+image, so naive subtraction of a wrapped coordinate and a mean plane can be
+wrong at the cell cut.
+
+Nearest-atom distance instead uses
+
+```{math}
+:label: position-nearest
+d_{it}=\min_{j\in\mathrm{substrate}_t}
+\|\operatorname{MIC}(\mathbf R_{it}-\mathbf r_{jt})\|.
+```
+
+This is nonnegative, three-dimensional, and includes all eligible substrate
+atoms rather than only an exposed atomic plane. A molecular $\mathbf R$ is a
+mass-weighted periodic COM. Missing class membership remains NaN under that
+anchor's identity, not a zero-valued point.
+
+For a regular sequence with 2.5 fs between saved frames, frame indices 0, 1, 2
+map to 0, 2.5, 5 fs, or 0, 0.0025, 0.005 ps on a newly indexed time axis.
+These are not necessarily original MD step numbers. A wrapped X sequence
+9.9, 0.1 in a 10 Å period has a short MIC displacement of +0.2 Å but a raw
+coordinate difference of -9.8 Å. A time-coordinate plot is not automatically
+an unwrapped displacement trajectory or an MSD calculation.
+
+Projections reuse stored/derived coordinates and pointwise filters. They do
+not estimate an occupation probability merely by drawing more densely sampled
+paths. Averaging an entity over a time window is a separate estimator whose
+uncertainty must retain temporal dependence. See
+[geometry](methods/geometry.md), [selections and time](manual/selections.md),
+and [worked examples](examples/index.md).
+
+Implementation: [position tracking](../src/linak/analysis/position.py).
